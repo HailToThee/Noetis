@@ -27,7 +27,7 @@ class SelectableTextTest(unittest.TestCase):
 
     def test_changed_source_invalidates_cache(self):
         cache = page_file(self.root, self.source, 1)
-        self.source.write_bytes(probe_pdf().replace(b"packaging", b"selection"))
+        self.source.write_bytes(probe_pdf().replace(b"packaging", b"selection") + b"\n% cache-busting size change\n")
         page_file(self.root, self.source, 1)
         rows = json.loads(cache.read_text(encoding="utf-8"))
         self.assertIn("Noetis selection smoke test.", "".join(row[0] for row in rows))

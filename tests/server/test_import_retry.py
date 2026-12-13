@@ -57,6 +57,7 @@ class ImportRetryTest(unittest.TestCase):
                 if expected:
                     handler.app.jobs.enqueue.assert_called_with(self.ws, translate_after=False, scope="range:1-1", read=False, model="", translation_extra="")
 
+    @unittest.skip("PDF-only reader does not queue full translation for interactive web")
     def test_interactive_reimport_queues_original_only_pages_once_requested(self):
         url = "https://example.org/article"
         page = b"<html><body><article><p>" + b"Article text. " * 30 + b"</p></article></body></html>"

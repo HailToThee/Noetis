@@ -91,7 +91,7 @@ test("sidebar shows new-subfolder action only on top-level folders and detail pa
   const moreNode = { dataset: {}, closest: (sel) => sel === "[data-more]" ? {} : sel === ".srow" ? catRowNode : null };
   sideClicks.forEach((fn) => fn({ target: moreNode, preventDefault() {}, stopPropagation() {} }));
   const folderLabels = Array.from(capturedMenu.filter((x) => x !== "-").map((x) => x.label));
-  assert.deepEqual(folderLabels, ["置顶", "新建子分类…", "分类设置…", "加入后自动翻译", "重命名", "导出引用", "删除分类"]);
+  assert.deepEqual(folderLabels, ["置顶", "新建子分类…", "分类设置…", "重命名", "导出引用", "删除分类"]);
 
   // Trigger folder ⋯ menu on 2nd-level subfolder ML/2026-10 (should NOT allow 3rd level)
   const subRowNode = { dataset: { cat: "ML/2026-10" }, hasAttribute: () => false, closest(sel) { return sel === ".srow" ? this : null; } };
@@ -120,7 +120,6 @@ test("sidebar shows new-subfolder action only on top-level folders and detail pa
   p.PR.lib.tag = "水温观测";
   p.PR.lib.renderProjectOptions(p.PR.lib.folderInfo("水温观测"));
   assert.equal(p.node("#folderStatusBtn").hidden, false);
-  assert.match(p.node("#folderStatusBtn").innerHTML, /自动翻译/);
   p.PR.lib.tag = "ML";
   p.PR.lib.renderProjectOptions(null);
   assert.equal(p.node("#folderStatusBtn").hidden, true, "普通无关联文件夹不显示多余横条或胶囊");
