@@ -30,7 +30,7 @@
     const node = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
     const layer = node && node.closest(".pdf-text-layer");
     if (!layer) return null;
-    const quote = selection.toString().replace(/\s+/g, " ").trim();
+    const quote = PR.dehyphenate(selection.toString()).replace(/\s+/g, " ").trim();
     if (!quote) return null;
     const pageNode = node.closest(".om-page");
     const page = Number(node.closest(".pv-page")?.dataset.n || pageNode?.dataset.page || node.closest("[id^='p-']")?.id.slice(2) || 0) || null;

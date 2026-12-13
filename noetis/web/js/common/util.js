@@ -40,6 +40,11 @@ window.PR = window.PR || {};
   PR.esc = (s) => String(s == null ? "" : s)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
+  /* PDF line-break hyphenation: pol-\nicy -> policy. Keep real hyphens. */
+  PR.dehyphenate = (text) => String(text || "")
+    .replace(/\u00ad/g, "")
+    .replace(/([A-Za-z])[-\u2010\u2011]\s*\n\s*(?=[a-z])/g, "$1");
+
   /* 和 Python store.text_hash 一致：FNV-1a 32 位，按 UTF-16 码元 */
   PR.hashText = function (s) {
     let h = 0x811c9dc5;

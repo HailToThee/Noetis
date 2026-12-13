@@ -777,8 +777,7 @@
   }
 
   function clean(text) {
-    return String(text || "")
-      .replace(/-\s*\n\s*(?=[a-z])/g, "")
+    return PR.dehyphenate(String(text || ""))
       .replace(/\n(?=(?:Abstract|Keywords:|Index Terms|References|Acknowledg(?:e)?ments?|Appendix|\d+(?:\.\d+)*\s+[A-Z]))/g, "\n\n")
       .replace(/([^\n])\n(?=[^\n])/g, "$1 ")
       .replace(/[ \t]+\n/g, "\n")
