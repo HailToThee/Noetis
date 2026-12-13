@@ -1,0 +1,195 @@
+/* 文献库右侧详情：元数据编辑、分类、状态、翻译任务、引用、删除。 */
+(function (PR) {
+  "use strict";
+  const L = PR.lib;
+
+  async function copy(text, what) {
+    try { await navigator.clipboard.writeText(text); PR.toast(PR.t("已复制{what}", { what })); }
+    catch (e) { PR.toast(PR.t("复制失败，请手动选中")); }
+  }
+
+
+  /* 标题可以直接改；哪个在上面看 PR.titles（英文界面看中文译文时英文原标题在上） */
+  function titleFields(i) {
+    const tr = '<div class="%c" contenteditable="plaintext-only" data-meta="title_zh" lang="' + (i.target || "zh") + '" spellcheck="false">' + PR.esc(i.title_zh || "") + "</div>";
+    const en = '<div class="%c" contenteditable="plaintext-only" data-meta="title_en" lang="en" spellcheck="false">' + PR.esc(i.title_en || "") + "</div>";
+    if (i.display_title) {
+      return '<div class="title-main" contenteditable="plaintext-only" data-meta="display_title" spellcheck="false">' + PR.esc(i.display_title) + "</div>" + tr.replace("%c", "title-sub") + en.replace("%c", "title-sub");
+    }
+    return PR.titles(i).main === i.title_zh && i.title_zh ? tr.replace("%c", "title-main") + en.replace("%c", "title-sub") : en.replace("%c", "title-main") + tr.replace("%c", "title-sub");
+  }
+
+  PR.renderDetail = function () {
+    const box = PR.$("#detail");
+    const i = L.byId(L.selected);
+    if (!i) { box.innerHTML = ""; return; }
+    if (i.load_error) {
+      box.innerHTML = '<div class="detail-head"><span>' + PR.t("论文详情") +
+        '</span><button class="detail-close" data-d="close" title="' + PR.t("收起（Esc）") + '">' + PR.icon("x", "sm") +
+        '</button></div><div class="detail-inner"><p class="err">' + PR.esc(i.load_error) +
+        '</p><a class="btn line" href="/p/' + i.id + '/source.pdf" target="_blank" rel="noopener">' +
+        PR.icon("pdf", "sm") + PR.t("打开原 PDF") + '</a></div>';
+      return;
+    }
+    if (box.contains(document.activeElement) && document.activeElement.matches("[contenteditable], input")) return; // 正在编辑，不打断
+    const thumb = i.thumb ? '<div class="thumb" style="background-image:url(' + i.thumb + ')"></div>' : '<div class="thumb blank">' + PR.icon("pdf") + "</div>";
+    const readLabel = i.progress > 0.02 ? PR.t("继续阅读 · {pct}%", { pct: Math.round(i.progress * 100) }) : PR.t("开始阅读");
+    const status = [["unread", PR.t("未读")], ["reading", PR.t("在读")], ["done", PR.t("已读")]].map(([k, l]) =>
+      '<button data-status="' + k + '" class="' + ((i.status || "unread") === k ? "on" : "") + '">' + l + "</button>").join("");
+    // 分类胶囊：只展示当前论文已归属的分类，点击即可移出；点“+ 添加分类”轻量勾选已有分类或直接输入新建
+    const T = PR.catTree;
+    const cats = (i.tags || []).map((c) =>
+      '<button class="catchip on" type="button" data-cattoggle="' + PR.esc(c) + '" title="' + PR.t("移出“{name}”", { name: PR.esc(c) }) + '">' +
+      PR.icon(L.catIcon ? L.catIcon(c) : "tag", "sm") + "<span>" + PR.esc(c) + "</span>" + PR.icon("x", "sm") + "</button>"
+    ).join("");
+    box.innerHTML = '<div class="detail-head"><span>' + PR.t("论文详情") + '</span><button class="detail-close" data-d="close" title="' + PR.t("收起（Esc）") + '">' + PR.icon("x", "sm") + "</button></div>" +
+      '<div class="detail-inner">' +
+      '<div class="cover">' + thumb + '<div class="actions">' +
+      '<a class="btn accent" href="/read/' + i.id + '">' + PR.icon("book", "sm") + readLabel + "</a>" +
+      '<a class="btn line" href="/p/' + i.id + '/' + (i.source_type === "web" ? "source.html" : "source.pdf") + '" target="_blank" rel="noopener">' + PR.icon("pdf", "sm") + (i.source_type === "web" ? PR.t("打开原网页") : PR.t("打开原 PDF")) + "</a>" +
+      '<div class="act-row"><button class="btn line" data-d="cite" title="' + PR.t("复制参考文献格式：GB/T 7714、APA、BibTeX") + '">' + PR.icon("copy", "sm") + PR.t("复制引用") + "</button>" +
+      '<button class="btn icon line" data-d="star" title="' + PR.t("星标（S）") + '" style="color:' + (i.starred ? "#c9a24a" : "") + '">' + PR.icon("star", "sm").replace('class="i sm"', 'class="i sm"' + (i.starred ? ' style="fill:currentColor"' : "")) + "</button>" +
+      '<button class="btn icon line" data-d="more" title="' + PR.t("更多：导出、打开文件夹、回收站") + '">' + PR.icon("more", "sm") + "</button></div></div></div>" +
+      titleFields(i) +
+      '<div class="cats">' + cats + '<span class="cat-actions"><button class="catchip add" type="button" data-d="newcat">' + PR.icon("plus", "sm") + PR.t("添加分类") + "</button>" +
+      '<input id="catInput" class="catchip" placeholder="' + PR.t("分类名，回车确定") + '" maxlength="' + T.MAX_PATH + '" hidden>' +
+      '<button class="catchip" type="button" data-d="smart-category"' + (L.loadStatus === "ready" && i.ai_indexed !== false && !i.load_error ? "" : " disabled") + '>' + PR.icon("sparkle", "sm") + PR.t("智能分类") + '</button></span></div>' +
+      '<div class="seg">' + status + "</div>" +
+      '<div class="kv"><span>' + PR.t("作者") + '</span><span contenteditable="plaintext-only" data-meta="authors">' + PR.esc(i.authors) + "</span>" +
+      '<span>' + PR.t("年份") + '</span><span contenteditable="plaintext-only" data-meta="year">' + PR.esc(i.year) + "</span>" +
+      '<span>' + PR.t("出处") + '</span><span contenteditable="plaintext-only" data-meta="venue">' + PR.esc(i.venue || i.arxiv) + "</span>" +
+      '<span>' + PR.t("链接") + '</span><span contenteditable="plaintext-only" data-meta="url">' + PR.esc(i.url) + "</span>" +
+      '<span>DOI</span><span contenteditable="plaintext-only" data-meta="doi" aria-label="DOI" title="' + PR.t("可粘贴 DOI 编号或 doi.org 链接") + '">' + PR.esc(i.doi) + "</span>" +
+      "<span>" + PR.t("添加于") + "</span><span>" + PR.esc(PR.relTime(i.added)) + (i.last_opened ? PR.t("　·　上次打开 {t}", { t: PR.esc(PR.relTime(i.last_opened)) }) : "") + "</span></div>" +
+      (i.notes + i.highlights + i.open_questions ? '<p class="mine-line">' + [i.notes && PR.t("{n} 条笔记", { n: i.notes }), i.highlights && PR.t("{n} 处划线", { n: i.highlights }), i.open_questions && PR.t("{n} 个问题待回答", { n: i.open_questions })].filter(Boolean).join(" · ") + "</p>" : "") +
+      (i.abstract ? "<h4>" + PR.t("摘要") + '</h4><div class="abstract" id="abs">' + PR.esc(i.abstract.replace(/\$([^$]+)\$/g, "$1")) + '</div><button class="linkish" data-d="abs">' + PR.t("展开全文") + "</button>" : "") +
+      "</div>";
+  };
+
+  async function saveMeta(el) {
+    const i = L.byId(L.selected);
+    const key = el.dataset.meta;
+    const val = key === "doi" ? PR.normalizeDoi(el.textContent) : el.textContent.trim();
+    if (key === "doi" && val && !/^10\.\d{4,9}\/[^\s{}]+$/.test(val)) {
+      PR.toast(PR.t("DOI 格式不正确，请填写 10. 开头的编号或 doi.org 链接"));
+      el.textContent = i.doi || "";
+      return;
+    }
+    if (key === "doi") el.textContent = val;
+    if ((i[key] || "") === val) return;
+    const override = Object.assign({}, { [key]: val });
+    await L.patch(i.id, { meta_override: Object.assign({}, i.meta_override || {}, override) });
+  }
+
+  const box = PR.$("#detail");
+  box.addEventListener("focusout", (e) => { if (e.target.matches("[data-meta]")) saveMeta(e.target); });
+  box.addEventListener("keydown", (e) => {
+    if (e.target.matches("[data-meta]") && e.key === "Enter") { e.preventDefault(); e.target.blur(); }
+    if (e.target.id === "catInput" && e.key === "Enter" && e.target.value.trim()) {
+      const val = e.target.value;
+      e.target.value = "";
+      e.target.hidden = true;
+      e.target.blur?.();
+      L.addCat(val, L.selected);
+    }
+    if (e.target.id === "catInput" && e.key === "Escape") { e.stopPropagation(); e.target.value = ""; e.target.blur(); }
+  });
+  /* 新分类：平时是个按钮，点了才变成输入框；没输入就离开，变回按钮 */
+  box.addEventListener("focusout", (e) => {
+    if (e.target.id !== "catInput" || e.target.value.trim()) return;
+    e.target.hidden = true;
+    const btn = box.querySelector('[data-d="newcat"]');
+    if (btn) btn.hidden = false;
+  });
+  box.addEventListener("click", async (e) => {
+    const i = L.byId(L.selected);
+    if (!i) return;
+    const st = e.target.closest("[data-status]");
+    if (st) return L.patch(i.id, { status: st.dataset.status });
+    const ct = e.target.closest("[data-cattoggle]");
+    if (ct) return L.toggleInCat(i.id, ct.dataset.cattoggle);
+    const d = e.target.closest("[data-d]");
+    if (!d) return;
+    const act = d.dataset.d;
+    if (act === "newcat") {
+      if (L.cats().length && L.catMenuItems) return PR.menu(d, L.catMenuItems(i.id, d));
+      if (L.openFolderDialog) return L.openFolderDialog({ mode: "create", paperId: i.id, anchor: d });
+      d.hidden = true; const inp = PR.$("#catInput"); inp.hidden = false; inp.focus(); return;
+    }
+    if (act === "close") L.select(null);
+    else if (act === "smart-category") L.openCategoryMatch(i.id);
+    else if (act === "star") L.patch(i.id, { starred: !i.starred });
+    else if (act === "read") L.openReader(i.id);
+    else if (act === "model-settings") PR.openSettings("chat");
+    else if (act === "abs") { PR.$("#abs").classList.toggle("open"); d.textContent = PR.$("#abs").classList.contains("open") ? PR.t("收起") : PR.t("展开全文"); }
+    else if (act === "cite") PR.menu(d, [
+      { label: PR.t("GB/T 7714 · 中文论文、学位论文"), icon: "copy", fn: () => copy(PR.cite(i, "gb"), PR.t(" GB/T 7714 引用")) },
+      { label: PR.t("APA · 英文论文常用"), icon: "copy", fn: () => copy(PR.cite(i, "apa"), PR.t(" APA 引用")) },
+      { label: "BibTeX · LaTeX / Overleaf", icon: "copy", fn: () => copy(PR.cite(i, "bibtex"), " BibTeX") },
+      { label: PR.t("Zotero RDF · 保留预印本类型"), icon: "download", fn: () => PR.openCiteExport([i], i.title_en || i.title_zh, "zotero") },
+      "-",
+      { label: PR.t("标题 + 链接 · 发给别人"), icon: "link", fn: () => copy((i.title_zh ? PR.t("{a}（{b}）", { a: i.title_zh, b: i.title_en }) : i.title_en) + "\n" + (i.url || ""), PR.t("标题和链接")) },
+    ]);
+    else if (act === "more") PR.rowMenu(i.id, d);
+  });
+
+  PR.rowMenu = function (id, where) {
+    const i = L.byId(id);
+    if (!i) return;
+    const inDetail = Boolean(where?.closest?.("#detail"));
+    const pinned = L.side.pinned.includes("p:" + id);
+    const setStatus = (s) => () => L.patch(id, { status: s });
+    const group = (label, icon, items) => ({ label, icon, items });
+    const trashItem = {
+      label: PR.t("移到回收站"), icon: "trash", danger: true, fn: async () => {
+        if (!(await PR.confirm({ title: PR.t("移到回收站？"), body: PR.t("《{title}》会放进回收站，随时可以在左侧“回收站”里恢复。", { title: i.title_zh || i.title_en }), ok: PR.t("移到回收站"), danger: true }))) return;
+        const r = await PR.api("/api/p/" + id + "/delete", { method: "POST", body: {} }).catch((e) => { PR.toast(PR.t("没删成：") + PR.esc(e.message)); return null; });
+        if (!r) return;
+        if (L.selected === id) L.select(null);
+        await L.load();
+        const name = r && r.trash ? r.trash.split(/[\\/]/).pop() : "";
+        PR.toast(PR.t("已移到回收站"), name ? { label: PR.t("撤销"), fn: () => PR.restoreTrash(name) } : null);
+      }
+    };
+    /* 详情栏上的“⋯”：旁边已摆出来的打开阅读、原 PDF、复制引用、星标、分类芯片都不重复列 */
+    if (inDetail) {
+      return PR.menu(where, [
+        { label: pinned ? PR.t("取消置顶") : PR.t("置顶到侧栏"), icon: "pin", fn: () => L.togglePin("p:" + id) },
+        ...(L.suggestForPaper ? [{ label: PR.t("AI 建议分类"), icon: "sparkle", fn: () => L.suggestForPaper(id) }] : []),
+        { label: PR.t("打开所在文件夹"), icon: "folder", fn: () => PR.api("/api/p/" + id + "/reveal", { method: "POST", body: {} }).catch((e) => PR.toast(PR.esc(e.message))) },
+        "-",
+        { label: PR.t("导出离线 HTML（可发给别人）"), icon: "download", fn: () => { PR.toast(PR.t("正在打包…")); location.href = "/api/p/" + id + "/export"; } },
+        { label: PR.t("导出手机版（只读，体积小）"), icon: "download", fn: () => { PR.toast(PR.t("正在打包…")); location.href = "/api/p/" + id + "/export?mobile=1"; } },
+        "-",
+        "-",
+        trashItem,
+      ]);
+    }
+    const curStatus = i.status || "unread";
+    const filing = [
+      ...L.catMenuItems(id, where), "-",
+      { label: PR.t("智能分类"), icon: "sparkle", disabled: L.loadStatus !== "ready" || i.ai_indexed === false || !!i.load_error, fn: () => L.openCategoryMatch(id) },
+    ];
+    PR.menu(where, [
+      { label: PR.t("打开阅读"), icon: "book", kbd: "Enter", fn: () => L.openReader(id) },
+      { label: (i.source_type === "web" ? PR.t("打开原网页") : PR.t("打开原 PDF")), icon: "pdf", fn: () => window.open("/p/" + id + (i.source_type === "web" ? "/source.html" : "/source.pdf")) },
+      group(PR.t("加入分类…"), "tag", filing),
+      group(PR.t("切换状态…"), "book", [
+        { label: PR.t("未读"), kbd: curStatus === "unread" ? "✓" : "", fn: setStatus("unread") },
+        { label: PR.t("在读"), kbd: curStatus === "reading" ? "✓" : "", fn: setStatus("reading") },
+        { label: PR.t("已读"), kbd: curStatus === "done" ? "✓" : "", fn: setStatus("done") },
+      ]),
+      { label: i.starred ? PR.t("取消星标") : PR.t("加星标"), icon: "star", kbd: "S", fn: () => L.patch(id, { starred: !i.starred }) },
+      { label: pinned ? PR.t("取消置顶") : PR.t("置顶到侧栏"), icon: "pin", fn: () => L.togglePin("p:" + id) },
+      "-",
+      group(PR.t("导出与引用…"), "download", [
+        { label: PR.t("复制 BibTeX"), icon: "copy", fn: () => copy(PR.cite(i, "bibtex"), " BibTeX") },
+        { label: PR.t("导出离线 HTML（可发给别人）"), icon: "download", fn: () => { PR.toast(PR.t("正在打包…")); location.href = "/api/p/" + id + "/export"; } },
+        { label: PR.t("导出手机版（只读，体积小）"), icon: "download", fn: () => { PR.toast(PR.t("正在打包…")); location.href = "/api/p/" + id + "/export?mobile=1"; } },
+      ]),
+      { label: PR.t("打开所在文件夹"), icon: "folder", fn: () => PR.api("/api/p/" + id + "/reveal", { method: "POST", body: {} }).catch((e) => PR.toast(PR.esc(e.message))) },
+      "-",
+      trashItem,
+    ]);
+  };
+})(window.PR);

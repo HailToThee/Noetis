@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Noetis</title>
+<script src="/web/js/common/desktop-bridge.js"></script>
+<link rel="icon" href="/web/favicon.svg">
+<link rel="stylesheet" href="/web/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="/web/css/base.css">
+<link rel="stylesheet" href="/web/css/reader.css">
+<link rel="stylesheet" href="/web/css/webpage.css">
+<link rel="stylesheet" href="/web/css/reader-navigation.css">
+<link rel="stylesheet" href="/web/css/reader-media.css">
+<link rel="stylesheet" href="/web/css/figure-crop.css">
+<link rel="stylesheet" href="/web/css/figure-zoom.css">
+<link rel="stylesheet" href="/web/css/reading-language.css">
+<link rel="stylesheet" href="/web/css/sentences.css">
+<link rel="stylesheet" href="/web/css/reader-panels.css">
+<link rel="stylesheet" href="/web/vendor/note-libraries.css">
+<link rel="stylesheet" href="/web/css/paper-note-editor.css">
+<link rel="stylesheet" href="/web/css/reader-chat.css">
+<link rel="stylesheet" href="/web/css/chat-sources.css">
+<link rel="stylesheet" href="/web/css/settings.css">
+<link rel="stylesheet" href="/web/css/page-cap.css">
+<link rel="stylesheet" href="/web/css/usage.css">
+<link rel="stylesheet" href="/web/css/reader-dock.css">
+<link rel="stylesheet" href="/web/css/reader-shell.css">
+<script>try{var p=JSON.parse(localStorage.getItem("noetis-prefs")||"{}");var d=p.theme==="dark"||(p.theme!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light"}catch(e){}</script>
+</head>
+<body>
+<script>try{if(window.parent!==window&&/\/tabs\.html$/.test(window.parent.location.pathname))document.body.classList.add("in-tabs-shell")}catch(e){}</script>
+<div id="progress" aria-hidden="true"><i></i></div>
+
+<header class="topbar" id="bar">
+  <a class="btn brand-back" id="backBtn" href="/" title="回文献库"></a>
+  <a class="btn citation-return" id="citationBack" hidden></a>
+  <button class="btn icon" data-act="drawer" title="目录（T）"></button>
+  <div class="bar-titles">
+    <span class="bar-title"></span>
+    <span class="bar-section"></span>
+  </div>
+  <span class="grow"></span>
+  <span class="job-state" id="jobState"></span>
+  <div class="view-tools" data-tools="original" role="group" aria-label="原文工具">
+    <button class="btn icon" data-om="prev" title="上一页">‹</button>
+    <input class="input om-page-input" data-om="page-input" type="number" min="1" value="1" aria-label="页码">
+    <span class="om-label" data-om="total">/ 1</span>
+    <button class="btn icon" data-om="next" title="下一页">›</button>
+    <button class="btn icon" data-om="out" title="缩小">−</button>
+    <span class="om-zoom" data-om="zoom">100%</span>
+    <button class="btn icon" data-om="in" title="放大">+</button>
+    <button class="btn sm" data-om="fit">适合宽度</button>
+    <button class="btn sm" data-om="page">适合页面</button>
+    <button class="btn icon" data-om="search-prev" title="上一个命中">‹</button>
+    <span class="om-search-count" data-om="search-count"></span>
+    <button class="btn icon" data-om="search-next" title="下一个命中">›</button>
+    <input class="input om-search" data-om="search" type="search" placeholder="页内搜索 (Ctrl+F)" aria-label="页内搜索">
+  </div>
+  <button class="btn" data-act="chat" title="问 AI：整篇提问，或引用划选的段落">问 AI</button>
+  <button class="btn sm" data-inspector-settings title="翻译 API 设置">翻译 API</button>
+  <button class="btn" data-act="dock" aria-controls="readerDock" aria-expanded="false" disabled>侧栏</button>
+  <button class="btn" data-act="settings" title="字号、版心、字体（=、- 调字号）">Aa</button>
+  <span class="save-state" role="status" title="保存状态"><i aria-hidden="true"></i><span>…</span></span>
+</header>
+
+<aside id="pdfSidebar" aria-label="PDF 导航">
+  <header class="pdf-sidebar-head">
+    <button data-sidebar-tab="outline" class="on">目录</button>
+    <button data-sidebar-tab="thumbs">缩略图</button>
+    <button class="btn icon" data-pdf-sidebar-close aria-label="关闭">×</button>
+  </header>
+  <div class="outline-pane"><div class="outline-list"></div></div>
+  <div class="thumb-pane" hidden><div class="thumb-list"></div></div>
+</aside>
+
+<aside id="pdfInspector" aria-label="论文信息与翻译">
+  <header class="inspector-head">
+    <div class="inspector-tabs" role="tablist">
+      <button data-inspector-tab="info">信息</button>
+      <button data-inspector-tab="translate" class="on">翻译</button>
+      <button data-inspector-tab="notes">笔记</button>
+      <button data-inspector-tab="chat">问 AI</button>
+    </div>
+    <button class="btn icon" data-inspector-close aria-label="关闭">×</button>
+  </header>
+  <section class="inspector-pane" data-pane="info"><p class="sidebar-empty">信息面板将在 C2 接入。</p></section>
+  <section class="inspector-pane" data-pane="translate"><p class="sidebar-empty">翻译面板将在 C2 接入。</p></section>
+  <section class="inspector-pane" data-pane="notes"></section>
+  <section class="inspector-pane" data-pane="chat"></section>
+  <span class="inspector-grip" aria-label="调整宽度"></span>
+</aside>
+<aside id="drawer" aria-label="目录">
+  <div class="drawer-tabs" role="tablist">
+    <button data-tab="toc" class="on">目录</button>
+    <button data-tab="terms">术语</button>
+    <button data-tab="citations" class="server-only">引用</button>
+    <button data-tab="about">说明</button>
+    <button data-tab="recent" class="server-only">最近</button>
+  </div>
+  <div class="drawer-body"></div>
+</aside>
+<div id="scrim"></div>
+
+<main id="stage">
+  <section id="originalMain" aria-label="原文">
+    <div class="om-scroll"><div class="om-pages"></div></div>
+  </section>
+  <article id="paper" lang="zh-CN"></article>
+  <aside id="margin" aria-label="讨论与笔记"></aside>
+</main>
+
+<section id="pageview" class="side-panel" aria-label="PDF 原页">
+  <div class="pv-head">
+    <button class="btn icon" data-pv="prev" title="上一页（[）">‹</button>
+    <span class="pv-label"></span>
+    <button class="btn icon" data-pv="next" title="下一页（]）">›</button>
+    <span class="grow"></span>
+    <label class="pv-follow" title="左右双向跟随阅读位置"><input type="checkbox" checked> 跟随</label>
+    <a class="btn sm" data-pv="pdf" target="_blank" rel="noopener">PDF</a>
+    <button class="btn icon" data-pv="close" title="关闭（O）">×</button>
+  </div>
+  <div class="pv-zoom" role="group" aria-label="PDF 缩放">
+    <button class="btn icon" data-pv-zoom="out" title="缩小 PDF">−</button>
+    <span class="pv-zoom-value" aria-live="polite">100%</span>
+    <button class="btn icon" data-pv-zoom="in" title="放大 PDF">+</button>
+    <button class="btn sm" data-pv-zoom="fit" title="恢复适合宽度">适合宽度</button>
+  </div>
+  <div class="pv-scroll"><div class="pv-page"><img alt=""><div class="pv-hl"></div></div></div>
+</section>
+
+<section id="notespanel" class="side-panel" aria-label="笔记"></section>
+<section id="chatpanel" class="side-panel" aria-label="问 AI"></section>
+<aside id="readerDock" aria-label="阅读侧栏" hidden></aside>
+<div class="dialog-backdrop" id="readerDlg"><div class="dialog" role="dialog"></div></div>
+<dialog id="chatTemplateDialog" class="confirm" aria-labelledby="chatTemplateTitle">
+  <header><button type="button" class="btn icon" data-back hidden aria-label="返回模板列表"></button><h2 id="chatTemplateTitle">模板管理</h2><button type="button" class="btn icon" data-close aria-label="关闭">×</button></header>
+  <div data-overview>
+    <h3>内置模板</h3>
+    <ul data-builtins></ul>
+    <div class="template-heading"><h3>我的模板</h3><button type="button" class="btn sm" data-add>新建模板</button></div>
+    <ul data-custom></ul>
+  </div>
+  <section data-detail hidden>
+    <h3>回答要求</h3>
+    <div class="template-prompt" data-prompt tabindex="0"></div>
+    <div class="cf-acts"><button type="button" class="btn sm" data-copy>以此新建</button></div>
+  </section>
+  <form hidden>
+    <label>模板名称<input name="name" class="input" required></label>
+    <label>回答要求<textarea name="prompt" class="input" rows="4" required></textarea></label>
+    <p class="hint">回答要求会发给模型。模型、思考强度和参考范围在提问框中选择。</p>
+    <div class="cf-acts"><button type="button" class="btn sm" data-delete>删除</button><button type="button" class="btn sm" data-cancel>取消</button><button type="submit" class="btn sm accent">保存</button></div>
+  </form>
+  <p role="alert" hidden></p>
+</dialog>
+<dialog id="chatSources" aria-labelledby="chatSourcesTitle">
+  <header><h2 id="chatSourcesTitle">参考范围</h2><button type="button" class="btn sm" data-cancel>取消</button></header>
+  <div class="source-modes" role="radiogroup" aria-labelledby="chatSourcesTitle">
+    <label><input type="radio" name="source-mode" value="paper" checked>当前论文</label>
+    <label><input type="radio" name="source-mode" value="manual">手动选择</label>
+  </div>
+  <section data-picker hidden>
+    <input class="input" data-search type="search" aria-label="搜索分类或论文标题" placeholder="搜索分类或论文标题">
+    <label class="source-all"><input type="checkbox" data-all>全选当前列表</label>
+    <div class="source-list"></div>
+    <span class="hint" data-count></span>
+  </section>
+  <footer><span class="hint" role="status"></span><button class="btn accent" type="button" data-apply>使用此范围</button></footer>
+</dialog>
+<div class="dialog-backdrop" id="translationApiDlg"><div class="dialog" role="dialog" aria-label="翻译 API 设置"></div></div>
+<div class="dialog-backdrop" id="settingsDlg"><div class="dialog" role="dialog" aria-label="设置"></div></div>
+<div class="dialog-backdrop" id="textDlg"><div class="dialog wide" role="dialog"></div></div>
+
+<div id="settings" class="menu" role="dialog" aria-label="阅读设置"></div>
+<div id="popover" class="popover" role="tooltip"></div>
+<div id="selbar" class="popover" role="toolbar"></div>
+<div id="blockbar" class="popover" role="toolbar"></div>
+<div id="toast" role="status"></div>
+
+<!--PR:DATA-->
+<script src="/web/vendor/katex/katex.min.js"></script>
+<script src="/web/vendor/markdown-it.js"></script>
+<script src="/web/js/common/i18n.js"></script>
+<script src="/web/js/common/util.js"></script>
+<script src="/web/js/common/library-nav.js"></script>
+<script src="/web/js/common/presence.js"></script>
+<script src="/web/js/common/confirm.js"></script>
+<script src="/web/js/common/translation-task.js"></script>
+<script src="/web/js/common/features.js"></script>
+<script src="/web/js/common/reader-typography.js"></script>
+<script src="/web/js/common/font-picker.js"></script>
+<script src="/web/js/common/usage.js"></script>
+<script src="/web/js/common/page-cap.js"></script>
+<script src="/web/js/common/theme.js"></script>
+<script src="/web/js/common/markup.js"></script>
+<script src="/web/js/reader/store.js"></script>
+<script src="/web/js/reader/annotation-history.js"></script>
+<script src="/web/js/reader/paper-chunks.js"></script>
+<script src="/web/js/reader/render.js"></script>
+<script src="/web/js/reader/wide-layout.js"></script>
+<script src="/web/js/reader/render-place.js"></script>
+<script src="/web/js/reader/media-preview.js"></script>
+<script src="/web/js/reader/note-media.js"></script>
+<script src="/web/js/reader/note-media-drag.js"></script>
+<script src="/web/js/reader/figure-zoom.js"></script>
+<script src="/web/js/reader/sentences.js"></script>
+<script src="/web/js/reader/margin.js"></script>
+<script src="/web/js/reader/math-marks.js"></script>
+<script src="/web/js/reader/highlight-ranges.js"></script>
+<script src="/web/js/reader/anchor.js"></script>
+<script src="/web/js/reader/media-export.js"></script>
+<script src="/web/js/reader/actions.js"></script>
+<script src="/web/js/reader/figure-crop.js"></script>
+<script src="/web/js/reader/editor.js"></script>
+<script src="/web/js/reader/panels.js"></script>
+<script src="/web/js/reader/reading-wheel.js"></script>
+<script src="/web/js/reader/citations.js"></script>
+<script src="/web/js/reader/citation-import.js"></script>
+<script src="/web/js/reader/selection-translate.js"></script>
+<script src="/web/js/reader/reading-language.js"></script>
+<script src="/web/js/reader/page-zoom.js"></script>
+<script src="/web/js/reader/pageview.js"></script>
+<script src="/web/js/reader/reader-dock.js"></script>
+<script src="/web/js/reader/pdf-text.js"></script>
+<script src="/web/js/reader/pdf-selection.js"></script>
+<script src="/web/js/reader/side-resize.js"></script>
+<script src="/web/vendor/note-libraries.js"></script>
+<script src="/web/js/reader/paper-note-editor.js"></script>
+<script src="/web/js/reader/dock-resources.js"></script>
+<script src="/web/js/reader/paper-note-sources.js"></script>
+<script src="/web/js/reader/notespanel.js"></script>
+<script src="/web/js/reader/chat-effort.js"></script>
+<script src="/web/js/reader/chat-answer-styles.js"></script>
+<script src="/web/js/reader/chat-images.js"></script>
+<script src="/web/js/reader/chat-documents.js"></script>
+<script src="/web/js/library/cat-tree.js"></script>
+<script src="/web/js/reader/chat-sources.js"></script>
+<script src="/web/js/reader/chat.js"></script>
+<script src="/web/js/reader/chat-export.js"></script>
+<script src="/web/js/common/save-export.js"></script>
+<script src="/web/js/common/export-dialog.js"></script>
+<script src="/web/js/reader/notehelp.js"></script>
+<script src="/web/js/reader/jumpback.js"></script>
+<script src="/web/js/reader/find.js"></script>
+<script src="/web/js/reader/progress.js"></script>
+<script src="/web/js/reader/citation-nav.js"></script>
+<script src="/web/js/reader/keys.js"></script>
+<script src="/web/js/reader/export.js"></script>
+<script src="/web/js/common/settings-models.js"></script>
+<script src="/web/js/common/settings-api.js"></script>
+<script src="/web/js/common/settings-custom-apis.js"></script>
+<script src="/web/js/common/settings.js"></script>
+<script src="/web/js/common/settings-tabs.js"></script>
+<script src="/web/js/common/settings-chat.js"></script>
+<script src="/web/js/reader/webpage.js"></script>
+<script src="/web/js/reader/interactive-web.js"></script>
+<script src="/web/js/reader/live-selection.js"></script>
+<script src="/web/js/reader/original-view.js"></script>
+<script src="/web/js/reader/pdf-notes.js"></script>
+<script src="/web/js/reader/view-shell.js"></script>
+<script src="/web/js/reader/pdf-sidebar.js"></script>
+<script src="/web/js/reader/pdf-inspector.js"></script>
+<script src="/web/js/reader/translation-settings.js"></script>
+<script src="/web/js/reader/main.js"></script>
+</body>
+</html>

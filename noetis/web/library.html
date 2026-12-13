@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Noetis</title>
+<script src="/web/js/common/desktop-bridge.js"></script>
+<link rel="icon" href="/web/favicon.svg">
+<link rel="stylesheet" href="/web/css/base.css">
+<link rel="stylesheet" href="/web/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="/web/css/library.css">
+<link rel="stylesheet" href="/web/css/cite-export.css">
+<link rel="stylesheet" href="/web/css/batch.css">
+<link rel="stylesheet" href="/web/css/categories.css">
+<link rel="stylesheet" href="/web/css/bulk-import.css">
+<link rel="stylesheet" href="/web/css/settings.css">
+<link rel="stylesheet" href="/web/css/page-cap.css">
+<link rel="stylesheet" href="/web/css/settings-cloud.css">
+<link rel="stylesheet" href="/web/css/usage.css">
+<link rel="stylesheet" href="/web/css/library-search.css">
+<script>try{var p=JSON.parse(localStorage.getItem("noetis-prefs")||"{}");var d=p.theme==="dark"||(p.theme!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light"}catch(e){}</script>
+</head>
+<body>
+<script>try{if(window.parent!==window&&/\/tabs\.html$/.test(window.parent.location.pathname))document.body.classList.add("in-tabs-shell")}catch(e){}</script>
+<header class="topbar">
+  <button class="btn icon" id="librarySidebarBtn" aria-controls="side" aria-expanded="false" aria-label="文献库侧栏" title="文献库侧栏"></button>
+  <a class="brand" href="/" title="Noetis" aria-label="Noetis"><svg class="mark" aria-hidden="true" viewBox="0 0 180 180"><path fill="currentColor" d="M22.0 139.0 A11.0 11.0 0 0 0 44.0 139.0 L44.0 65.0 L73.5 90.3 A16.5 16.5 0 0 1 87.8 73.6 L40.2 32.7 A11.0 11.0 0 0 0 22.0 41.0 Z M158.0 41.0 A11.0 11.0 0 0 0 136.0 41.0 L136.0 115.0 L106.5 89.7 A16.5 16.5 0 0 1 92.2 106.4 L139.8 147.3 A11.0 11.0 0 0 0 158.0 139.0 Z"/><circle cx="90" cy="90" r="10.5" fill="currentColor"/></svg></a>
+  <label class="search">
+    <span class="si"></span>
+    <input id="q" type="search" placeholder="搜索标题、作者、分类、摘要" autocomplete="off">
+    <kbd>/</kbd>
+  </label>
+  <span class="grow"></span>
+  <button class="engine-chip" id="engineChip"></button>
+  <button class="btn accent" id="importBtn"></button>
+  <button class="btn" id="libraryFontBtn" title="主页字号" aria-label="主页字号" popovertarget="libraryTypePanel">Aa</button>
+  <button class="btn icon lang-btn" id="langBtn"></button>
+  <button class="btn icon help-btn" id="helpBtn"></button>
+  <button class="btn icon" id="settingsBtn" title="设置"></button>
+</header>
+<div id="libraryTypePanel" class="menu" popover role="dialog" aria-label="主页字号">
+  <div class="type-slider">
+    <label for="libraryTypeSlider">字号</label>
+    <button type="button" data-zoom-step="-5" aria-label="字号变小">−</button>
+    <input id="libraryTypeSlider" type="range">
+    <button type="button" data-zoom-step="5" aria-label="字号变大">+</button>
+    <label class="type-value"><input type="number" inputmode="numeric" aria-label="主页字号" data-zoom-percent></label>
+  </div>
+  <button class="linkish" type="button" data-reset-type>恢复默认</button>
+</div>
+
+<div class="lib">
+  <nav class="side" id="side"></nav>
+  <button type="button" id="librarySideBackdrop" hidden aria-label="收起侧栏" tabindex="-1"></button>
+  <main class="main">
+    <div class="list-head">
+      <h1 id="viewTitle">全部论文</h1>
+      <span class="count" id="count"></span>
+      <button class="folder-pill" id="folderStatusBtn" type="button" hidden></button>
+      <span class="grow"></span>
+      <button class="btn sm line danger" id="stopAllBtn" hidden></button>
+      <button class="btn sm line" id="pickBtn" disabled></button>
+      <button class="btn sm line" id="categoryQueueBtn" hidden>分类建议</button>
+      <button class="btn sm line" id="smartCategoryBtn">智能分类</button>
+      <div class="batch-bar" id="batchBar"></div>
+      <label class="sort">排序
+        <select id="sort" class="input">
+          <option value="opened">最近打开</option>
+          <option value="added">最近添加</option>
+          <option value="year">发表年份</option>
+          <option value="title">标题</option>
+        </select>
+      </label>
+    </div>
+    <div id="list" class="list" role="listbox" tabindex="0"></div>
+  </main>
+  <aside class="detail" id="detail"></aside>
+</div>
+
+<div class="drop-overlay" id="dropOverlay"><div><div class="big">松手导入</div><div class="hint">可以一次拖多个 PDF</div></div></div>
+
+<dialog class="lib-ai-dialog" id="categoryQueue" aria-labelledby="categoryQueueTitle">
+  <header><h2 id="categoryQueueTitle">分类建议</h2><button class="btn" data-close>稍后处理</button></header>
+  <p class="hint">每篇单独确认。可以修改分类名称，或跳过这篇论文。</p>
+  <div class="review-list"></div><p class="hint" role="status"></p>
+</dialog>
+<dialog class="lib-ai-dialog" id="categoryMatch" aria-labelledby="categoryMatchTitle">
+  <header><h2 id="categoryMatchTitle">智能分类</h2><button type="button" class="btn icon" data-close aria-label="关闭"></button></header>
+  <form data-setup>
+    <label for="similarSeed">主论文</label>
+    <div class="match-picker">
+      <input id="similarSeed" class="input" placeholder="输入论文标题" autocomplete="off">
+      <button type="button" tabindex="-1" aria-label="选择主论文"></button>
+    </div>
+    <label for="similarNote">备注（选填）</label>
+    <input id="similarNote" class="input" maxlength="2000" placeholder="研究主题">
+    <footer><button type="submit" class="btn accent" data-start>查找</button></footer>
+  </form>
+  <section class="match-history" hidden>
+    <h3>最近查找</h3>
+    <div data-results></div>
+  </section>
+  <p class="hint" data-error role="alert" hidden></p>
+</dialog>
+<div class="dialog-backdrop" id="importDlg"><div class="dialog" role="dialog" aria-label="导入论文"></div></div>
+<div class="dialog-backdrop" id="bulkDlg"><div class="dialog" role="dialog" aria-label="成批导入"></div></div>
+<div class="dialog-backdrop" id="settingsDlg"><div class="dialog wide" role="dialog" aria-label="设置"></div></div>
+<div class="dialog-backdrop" id="trashDlg"><div class="dialog wide" role="dialog" aria-label="回收站"></div></div>
+<div class="dialog-backdrop" id="textDlg"><div class="dialog wide" role="dialog"></div></div>
+<div class="dialog-backdrop" id="citeExportDlg"><div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="citeExportTitle"></div></div>
+<input type="file" id="fileInput" accept="application/pdf,.pdf" multiple hidden>
+<div id="toast" role="status"></div>
+
+<script src="/web/vendor/katex/katex.min.js"></script>
+<script src="/web/vendor/markdown-it.js"></script>
+<script src="/web/js/common/i18n.js"></script>
+<script src="/web/js/common/util.js"></script>
+<script src="/web/js/common/markup.js"></script>
+<script src="/web/js/common/library-nav.js"></script>
+<script src="/web/js/common/presence.js"></script>
+<script src="/web/js/common/confirm.js"></script>
+<script src="/web/js/common/features.js"></script>
+<script src="/web/js/common/reader-typography.js"></script>
+<script src="/web/js/common/font-picker.js"></script>
+<script src="/web/js/common/usage.js"></script>
+<script src="/web/js/common/theme.js"></script>
+<script src="/web/js/common/lang-toggle.js"></script>
+<script src="/web/js/library/app.js"></script>
+<script src="/web/js/library/category-review.js"></script>
+<script src="/web/js/library/category-picker.js"></script>
+<script src="/web/js/library/category-match.js"></script>
+<script src="/web/js/common/cite.js"></script>
+<script src="/web/js/common/cite-zotero.js"></script>
+<script src="/web/js/common/page-cap.js"></script>
+<script src="/web/js/library/cite-export.js"></script>
+<script src="/web/js/library/batch.js"></script>
+<script src="/web/js/library/stop-jobs.js"></script>
+<script src="/web/js/library/cat-tree.js"></script>
+<script src="/web/js/library/categories.js"></script>
+<script src="/web/js/library/sidebar-tree.js"></script>
+<script src="/web/js/library/sidebar.js"></script>
+<script src="/web/js/library/detail.js"></script>
+<script src="/web/js/library/import.js"></script>
+<script src="/web/js/common/pick-folder.js"></script>
+<script src="/web/js/library/bulk-import.js"></script>
+<script src="/web/js/library/project-folders.js"></script>
+<script src="/web/js/library/font-size.js"></script>
+<script src="/web/js/common/settings-models.js"></script>
+<script src="/web/js/common/settings-api.js"></script>
+<script src="/web/js/common/settings-custom-apis.js"></script>
+<script src="/web/js/common/settings.js"></script>
+<script src="/web/js/common/settings-tabs.js"></script>
+<script src="/web/js/common/settings-chat.js"></script>
+<script src="/web/js/library/settings-library.js"></script>
+<script src="/web/js/library/migrate-dialog.js"></script>
+<script src="/web/js/library/settings-cloud.js"></script>
+<script src="/web/js/library/help.js"></script>
+<script src="/web/js/library/update.js"></script>
+<script src="/web/js/library/trash.js"></script>
+</body>
+</html>
