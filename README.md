@@ -17,6 +17,64 @@ Noetis 是一个本地优先的 AI 研究阅读器。直接阅读 PDF 原页，�
 - **本地优先**：论文、笔记、对话和设置都保存在本机数据目录；只有翻译和提问时，相关内容才会发送给你选择的模型。
 - **应用内更新**：安装版从 [HailToThee/Noetis Releases](https://github.com/HailToThee/Noetis/releases) 检查更新。
 
+## 配置模型
+
+Noetis 本身不带模型。翻译和问 AI 使用你在「设置 → 模型」里添加的 CLI 或 API。
+
+### 使用 OpenCode CLI
+
+1. 安装并登录 OpenCode，确认终端里可以直接运行：
+   ```bash
+   opencode --version
+   opencode models
+   ```
+2. 打开「设置 → 模型」→「添加模型」→ 选择 **OpenCode CLI**。
+3. 填写：
+   - **命令**：默认 `opencode`；不在 PATH 里时填完整路径。
+   - **模型**：填写 `provider/model`，可以运行 `opencode models` 查看；留空使用 OpenCode 默认模型。
+   - **额外参数**：可选，多个参数用空格分隔。
+   - **超时**：长论文可以适当加大，默认 1200 秒。
+4. 保存后，在模型卡片上选择「设为翻译」或「设为问 AI 默认」。
+
+OpenCode 复用本机登录态，不需要在 Noetis 里再填 API Key。
+
+### 使用 OpenAI 兼容 API
+
+适合 OpenAI、DeepSeek、智谱、阿里云百炼、Kimi、硅基流动、OpenRouter、Groq、Ollama、LM Studio，以及 OpenCode 类似的 OpenAI 兼容网关。
+
+1. 打开「设置 → 模型」→「添加模型」→ 选择 **API 接口**。
+2. 选择服务商；没有预设时选 **自定义地址**。
+3. 填写：
+   - **接口地址（base URL）**：例如
+     ```text
+     https://api.openai.com/v1
+     https://api.deepseek.com
+     https://openrouter.ai/api/v1
+     http://127.0.0.1:11434/v1      # Ollama
+     http://127.0.0.1:1234/v1       # LM Studio
+     https://your-gateway.example/v1
+     ```
+   - **接口格式**：
+     - `Chat Completions（通用）`：`/chat/completions`，大多数兼容接口使用这个。
+     - `Responses（OpenAI 新接口）`：`/responses`，仅服务端支持时选择。
+   - **API Key**：本地 Ollama / LM Studio 可以留空。
+   - **模型**：填写模型 ID，或点「获取模型列表」从接口读取。
+   - **翻译时发送 PDF 原页图像**：只有支持视觉输入的模型才需要勾选。
+4. 保存后，点模型卡片选择「设为翻译」或「设为问 AI 默认」。
+
+API Key 只保存在本机，界面上显示为打码值；不同接口地址的 Key 分开保存。切换接口地址时不会把旧 Key 带到新地址。
+
+### 配置示例
+
+| 服务 | base URL | 接口格式 | 备注 |
+| --- | --- | --- | --- |
+| OpenAI | `https://api.openai.com/v1` | Responses | 需要 API Key |
+| DeepSeek | `https://api.deepseek.com` | Chat Completions | 需要 API Key |
+| OpenRouter | `https://openrouter.ai/api/v1` | Chat Completions | 需要 API Key |
+| Ollama | `http://127.0.0.1:11434/v1` | Chat Completions | 本机运行，Key 留空 |
+| LM Studio | `http://127.0.0.1:1234/v1` | Chat Completions | 本机运行，Key 留空 |
+| OpenCode 兼容网关 | `https://your-host/v1` | Chat Completions | 按网关实际支持的格式选择 |
+
 ## 安装
 
 从 [Releases](https://github.com/HailToThee/Noetis/releases/latest) 下载对应平台的安装包：

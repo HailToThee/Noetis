@@ -17,6 +17,64 @@ Noetis is a local-first AI research reader. Read the original PDF page, highligh
 - **Local-first**: papers, notes, conversations, and settings stay on your computer. Only the content needed for a translation or question is sent to the model you choose.
 - **In-app updates**: installed builds check for updates from [HailToThee/Noetis Releases](https://github.com/HailToThee/Noetis/releases).
 
+## Configure a model
+
+Noetis does not bundle a model. Translation and Ask AI use the CLI or API you add under **Settings → Models**.
+
+### Use the OpenCode CLI
+
+1. Install and sign in to OpenCode, then verify it works in a terminal:
+   ```bash
+   opencode --version
+   opencode models
+   ```
+2. Open **Settings → Models → Add model** and choose **OpenCode CLI**.
+3. Fill in:
+   - **Command**: `opencode` by default; use the full path if it is not on `PATH`.
+   - **Model**: a `provider/model` ID. Run `opencode models` to list them, or leave it empty to use the OpenCode default.
+   - **Extra arguments**: optional, separated by spaces.
+   - **Timeout**: increase it for long papers if needed; the default is 1200 seconds.
+4. Save the card and choose **Use for translation** or **Use for Ask AI**.
+
+OpenCode reuses your local login, so no API key is needed inside Noetis.
+
+### Use an OpenAI-compatible API
+
+This works with OpenAI, DeepSeek, Zhipu, Alibaba DashScope, Kimi, SiliconFlow, OpenRouter, Groq, Ollama, LM Studio, and OpenCode-style OpenAI-compatible gateways.
+
+1. Open **Settings → Models → Add model** and choose **API**.
+2. Pick a provider, or choose **Custom address** if there is no preset.
+3. Fill in:
+   - **Base URL**, for example:
+     ```text
+     https://api.openai.com/v1
+     https://api.deepseek.com
+     https://openrouter.ai/api/v1
+     http://127.0.0.1:11434/v1      # Ollama
+     http://127.0.0.1:1234/v1       # LM Studio
+     https://your-gateway.example/v1
+     ```
+   - **API format**:
+     - `Chat Completions (general)`: `/chat/completions`; use this for most compatible services.
+     - `Responses (new OpenAI API)`: `/responses`; only when the service supports it.
+   - **API Key**: leave empty for local Ollama / LM Studio.
+   - **Model**: enter the model ID, or click **Fetch models** to read the list from the API.
+   - **Send PDF page images with translations**: enable only for vision-capable models.
+4. Save the card and choose **Use for translation** or **Use for Ask AI**.
+
+API keys stay on your computer and are shown masked. Keys are stored separately per base URL, so changing the URL does not carry the old key over.
+
+### Examples
+
+| Service | Base URL | API format | Notes |
+| --- | --- | --- | --- |
+| OpenAI | `https://api.openai.com/v1` | Responses | API key required |
+| DeepSeek | `https://api.deepseek.com` | Chat Completions | API key required |
+| OpenRouter | `https://openrouter.ai/api/v1` | Chat Completions | API key required |
+| Ollama | `http://127.0.0.1:11434/v1` | Chat Completions | Local; leave key empty |
+| LM Studio | `http://127.0.0.1:1234/v1` | Chat Completions | Local; leave key empty |
+| OpenCode-compatible gateway | `https://your-host/v1` | Chat Completions | Match the gateway's supported format |
+
 ## Install
 
 Download the installer for your platform from [Releases](https://github.com/HailToThee/Noetis/releases/latest):
