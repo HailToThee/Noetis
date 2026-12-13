@@ -52,6 +52,33 @@ window.PR = window.PR || {};
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 
+  /* Rebuild selection text from DOM geometry so PDF layers without <br> still break lines. */
+  PR.selectionText = function (range) {
+    if (!range || !range.commonAncestorContainer) return "";
+    const root = range.commonAncestorContainer.nodeType === 1
+      ? range.commonAncestorContainer
+      : range.commonAncestorContainer.parentElement;
+    if (!root) return "";
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const parts = [];
+    let previous = null;
+    let node;
+    while ((node = walker.nextNode())) {
+      if (!range.intersectsNode(node)) continue;
+      const start = node === range.startContainer ? range.startOffset : 0;
+      const end = node === range.endContainer ? range.endOffset : node.data.length;
+      if (start >= end) continue;
+      const element = node.parentElement;
+      const rect = element?.getBoundingClientRect?.();
+      if (previous && rect && rect.top - previous.top > Math.max(rect.height, previous.height) * .6) {
+        parts.push("\n");
+      }
+      parts.push(node.data.slice(start, end));
+      if (rect) previous = rect;
+    }
+    return parts.join("");
+  };
+
   /* 和 Python store.text_hash 一致：FNV-1a 32 位，按 UTF-16 码元 */
   PR.hashText = function (s) {
     let h = 0x811c9dc5;
