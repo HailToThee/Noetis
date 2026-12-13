@@ -1,24 +1,77 @@
 # Noetis
 
-Read papers at your own pace. Drop in a PDF and start reading as soon as the first translated passage appears. Compare a passage with the original page, highlight it, leave a note or ask a question in the margin. You can also read the English original.
+Noetis is a local-first AI research reader. Read the original PDF page, highlight passages, underline text, write notes, and keep answers in the margin. Translate a selection or ask AI when you need it.
 
+[Download](https://github.com/HailToThee/Noetis/releases/latest) · [User guide](docs/guide.en.md) · [Contributing](CONTRIBUTING.md) · [简体中文](README.md)
 
-[Download](https://github.com/HailToThee/noetis/releases/latest) · [Try the demo](https://hailtothee.github.io/noetis/demo/) · [Project site](https://hailtothee.github.io/noetis/en/) · [简体中文](README.md)
+## Features
 
-![Translated text alongside the original PDF](docs/images/en/hero.png)
+- **Original PDF reading**: zoom, fit width, fit page, outline, thumbnails, and in-page search.
+- **Annotations on the source page**: yellow / green / blue / pink highlights, underlines, and text notes. Annotations are stored in each paper's `reader.json` and stay aligned after zooming, page changes, and re-rendering.
+- **Margin notes**: notes and AI answers can be placed in the margin of the corresponding PDF page. When space is tight, a badge expands the notes.
+- **Notes panel**: the right-hand Notes tab collects every annotation and AI margin note, with color and type filters, jump-to-page, and a brief highlight.
+- **Selection translation**: LLM, Baidu, Alibaba, DeepL, Google, and custom HTTP APIs. Results can be copied or followed up.
+- **Ask AI**: ask about the whole paper or a selected passage. Each conversation has its own thread; answers can be followed up or pinned to the page margin.
+- **Multi-tab desktop app**: switch, close, and open paper tabs. The frameless top bar includes window dragging and minimize / maximize / close controls.
+- **Library**: import PDFs, arXiv IDs, DOIs, or web links; categories and folders, tags, search, sorting, citation export, and Zotero import.
+- **Local-first**: papers, notes, conversations, and settings stay on your computer. Only the content needed for a translation or question is sent to the model you choose.
+- **In-app updates**: installed builds check for updates from [HailToThee/Noetis Releases](https://github.com/HailToThee/Noetis/releases).
 
 ## Install
 
-Choose the Windows installer (`.exe`), Apple silicon Mac disk image (`.dmg`) or Linux AppImage from the download page. See the [installation guide](docs/guide.en.md#install) for first-launch instructions.
+Download the installer for your platform from [Releases](https://github.com/HailToThee/Noetis/releases/latest):
 
-<a id="run-from-source"></a>
+- Windows: `Noetis-Setup-x.x.x.exe`
+- macOS (Apple silicon): `Noetis-x.x.x-arm64.dmg`
+- Linux: `Noetis-x.x.x.AppImage`
 
-To run from source with Python 3.10+, double-click `start.cmd` on Windows or run `./start.sh` on macOS or Linux.
+The Windows installer is not code-signed yet. SmartScreen may show “Unknown publisher”; choose **More info → Run anyway**.
 
-## Read your first paper
+## Run from source
 
-1. Drop in a PDF, enter an arXiv ID, or paste a blog URL. Pick a translation language or read the original.
-2. For translation or questions, select a supported CLI you are signed in to, or configure a model API in Settings. Your library lives on your computer. The selected model receives the material needed for your request.
-3. Open the PDF and your notes side by side. To find something you read earlier, choose **Ask the library** and follow a citation back to its passage.
+Requires Python 3.10+. The desktop app also requires Node.js 22+.
 
-[User guide](docs/guide.en.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Contributors](docs/guide.en.md#contributors) · [License and demo paper credit](docs/guide.en.md#license)
+```bash
+git clone https://github.com/HailToThee/Noetis.git
+cd Noetis
+
+python3 -m venv .venv
+.venv/bin/pip install -U pip
+.venv/bin/pip install -e .
+
+# Browser mode
+.venv/bin/python -m noetis serve --port 8765
+
+# Desktop mode (install Node dependencies first)
+npm ci
+npm start
+```
+
+On Windows you can also double-click `start.cmd`; on macOS / Linux run `./start.sh`.
+
+## Data location
+
+- Windows installer: the `data\` folder inside the install directory
+- macOS / Linux: `~/Noetis/`
+- Source checkout: `library/` and `config.json` in the project folder
+
+Use **Settings → Cloud library** to move the library to another drive or a synced folder.
+
+## Development
+
+```bash
+# Python unit tests
+python -m unittest discover tests -v
+
+# Desktop and web tests
+node --test tests/web/test_*.cjs tests/desktop/test_*.cjs
+
+# Build desktop installers
+npm run dist
+```
+
+Windows installers must be built on Windows x64 or on GitHub Actions `windows-latest`, because the PyInstaller backend cannot be cross-compiled from Linux.
+
+## License
+
+MIT License. Third-party dependencies and fonts keep their respective licenses.
