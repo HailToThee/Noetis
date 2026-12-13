@@ -41,6 +41,7 @@ DEFAULTS = {
         "alibaba": {"access_key_id": "", "access_key_secret": "", "region": "cn-hangzhou"},
         "deepl": {"api_key": "", "base_url": ""},
         "google": {"api_key": "", "base_url": ""},
+        "local": {"url": "http://127.0.0.1:8766", "timeout": "60"},
         "custom": {"url": "", "method": "POST", "headers": "", "body": "", "response_path": "data.text"},
     },
     "opencode": {"command": "", "model": "", "extra_args": [], "timeout": 1200},

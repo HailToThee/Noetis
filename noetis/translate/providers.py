@@ -42,6 +42,8 @@ FIELDS = {
               {"key": "base_url", "label": "Base URL（可选）", "placeholder": "https://api-free.deepl.com 或 DeepLX 地址", "secret": False}],
     "google": [{"key": "api_key", "label": "API Key", "placeholder": "Google Translate API Key", "secret": True},
                {"key": "base_url", "label": "Endpoint（可选）", "placeholder": "https://translation.googleapis.com", "secret": False}],
+    "local": [{"key": "url", "label": "本地服务地址", "placeholder": "http://127.0.0.1:8766", "secret": False},
+              {"key": "timeout", "label": "超时（秒）", "placeholder": "60", "secret": False}],
     "custom": [{"key": "url", "label": "URL", "placeholder": "https://example.com/translate", "secret": False},
                {"key": "method", "label": "Method", "placeholder": "POST 或 GET", "secret": False},
                {"key": "headers", "label": "Headers（JSON）", "placeholder": '{"Authorization":"Bearer <key>"}', "secret": False},
@@ -55,6 +57,7 @@ PROVIDERS = {
     "alibaba": "阿里翻译",
     "deepl": "DeepL",
     "google": "Google 翻译",
+    "local": "本地 CS/AI 英中 (CPU)",
     "custom": "自定义 HTTP API",
 }
 
@@ -167,6 +170,24 @@ def _google(text: str, o: dict, source: str, target: str) -> str:
     return str(translations[0].get("translatedText") or "")
 
 
+def _local(text: str, o: dict, source: str, target: str) -> str:
+    if (source, target) != ("en", "zh"):
+        raise ProviderError(tr("本地 CS/AI 模型只支持英译中"))
+    base = str(o.get("url") or "http://127.0.0.1:8766").rstrip("/")
+    body = json.dumps({"text": text, "source": source, "target": target}, ensure_ascii=False).encode()
+    try:
+        data = _json(_open(base + "/translate", body, {"Content-Type": "application/json"},
+                           float(o.get("timeout") or 60)))
+    except ProviderError as error:
+        raise ProviderError(tr("本地翻译服务没有响应，请先启动 Noetis 本地翻译服务。{msg}", msg=str(error))) from error
+    if data.get("error"):
+        raise ProviderError(tr("本地翻译失败：{msg}", msg=str(data["error"])[:300]))
+    result = data.get("translation")
+    if not result:
+        raise ProviderError(tr("本地翻译没有返回译文"))
+    return str(result)
+
+
 def _path(data, path: str):
     for part in str(path or "").split("."):
         if not part: continue
@@ -199,7 +220,7 @@ def _custom(text: str, o: dict, source: str, target: str) -> str:
     return str(result)
 
 
-_ADAPTERS = {"baidu": _baidu, "alibaba": _alibaba, "deepl": _deepl, "google": _google, "custom": _custom}
+_ADAPTERS = {"baidu": _baidu, "alibaba": _alibaba, "deepl": _deepl, "google": _google, "local": _local, "custom": _custom}
 
 
 def translate(text: str, options: dict, from_lang: str = "auto", to_lang: str = "auto") -> str:

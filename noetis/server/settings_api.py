@@ -36,7 +36,7 @@ def save_config(patch: dict) -> dict:
         options = patch["selection_translation"]
         if not isinstance(options, dict):
             raise ValueError("selection_translation must be an object")
-        if options.get("provider") not in ("llm", "baidu", "alibaba", "deepl", "google", "custom"):
+        if options.get("provider") not in ("llm", "baidu", "alibaba", "deepl", "google", "local", "custom"):
             raise ValueError("selection_translation.provider is not supported")
         if "timeout" in options and (type(options["timeout"]) is not int or options["timeout"] <= 0):
             raise ValueError("selection_translation.timeout must be a positive integer")
