@@ -33,7 +33,7 @@
       file: m.source || (S.paper?.source_pdf || ""), abstract: m.abstract || autoAbstract || "" };
     return map[field] ?? "";
   };
-  const fields = [["title", "标题"], ["authors", "作者"], ["year", "年份"], ["venue", "期刊 / 会议 / arXiv ID"], ["doi", "DOI / 链接"], ["pages", "页数"], ["file", "文件名 / 路径"]];
+  const fields = [["title", "标题"], ["authors", "作者"], ["year", "年份"], ["venue", "期刊 / 会议 / arXiv ID"], ["doi", "DOI / 链接"], ["pages", "页数"], ["file", "文件名 / 路径"]];  // i18n-ok labels go through PR.t below
 
   function infoHtml() {
     const text = fields.map(([key, label]) => '<label class="info-field"><span>' + PR.esc(PR.t(label)) + '</span><input class="input" data-info="' + key + '" value="' + PR.esc(value(key)) + '" autocomplete="off"></label>').join("");
@@ -235,7 +235,7 @@
     if (event.target.closest("[data-tp-run]")) return translate(source()?.value, state.page, false);
     if (event.target.closest("[data-tp-retry]")) return translate(source()?.value, state.page, true);
     if (event.target.closest("[data-tp-copy]")) { navigator.clipboard.writeText(result()?.textContent || "").then(() => PR.toast(PR.t("已复制"))); return; }
-    if (event.target.closest("[data-tp-ai]")) return PR.chatAsk?.({ anchor: "head", quote: source()?.value || "", page: state.page, source: state.page ? "P." + state.page : "", draft: "请解释这段的术语和长难句：" });
+    if (event.target.closest("[data-tp-ai]")) return PR.chatAsk?.({ anchor: "head", quote: source()?.value || "", page: state.page, source: state.page ? "P." + state.page : "", draft: "请解释这段的术语和长难句：" });  // i18n-ok prompt for the model
     if (event.target.closest("[data-tp-chat]")) return PR.chatAsk?.({ anchor: "head", quote: source()?.value || "", page: state.page, source: state.page ? "P." + state.page : "" });
     const hist = event.target.closest("[data-tp-history-i]");
     if (hist) { const h = state.history?.[Number(hist.dataset.tpHistoryI)]; if (h) { source().value = h.text; result().textContent = h.translated; } }

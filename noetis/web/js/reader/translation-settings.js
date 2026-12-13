@@ -85,7 +85,7 @@
     let body = "";
     if (bulkMode) {
       body = '<textarea class="input tp-rules-bulk" data-tr-bulk rows="9" placeholder="' +
-        PR.esc("每行一条规则，例如：\nTransformer\nDAgger\nflow matching = 流匹配\n（只写原文表示保持原词不翻译）") + '">' +
+        PR.esc(PR.t("每行一条规则，例如：\nTransformer\nDAgger\nflow matching = 流匹配\n（只写原文表示保持原词不翻译）")) + '">' +
         PR.esc(bulkDraft) + '</textarea>' +
         '<p class="hint">' + PR.t("支持「原文」（保留原词不翻）或「原文 = 译文」，# 开头为注释。") + '</p>';
     } else {

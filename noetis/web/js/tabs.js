@@ -40,7 +40,7 @@
     if (!shellLangBtn) return;
     const lang = tabs.get("library")?.frame.contentWindow?.PR?.lang || window.PR?.lang || "zh-CN";
     const isEn = String(lang).toLowerCase().startsWith("en");
-    shellLangBtn.textContent = isEn ? "中" : "EN";
+    shellLangBtn.textContent = isEn ? "中" : "EN";  // i18n-ok language glyph
     const label = isEn ? t("切换到中文界面") : t("切换到英文界面");
     shellLangBtn.title = label;
     shellLangBtn.setAttribute("aria-label", label);
@@ -266,7 +266,7 @@
         location.reload();
       } catch (e) {
         shellLangBtn.disabled = false;
-        notify(t("保存失败") + (e?.message ? "：" + e.message : ""));
+        notify(t("保存失败") + (e?.message ? "：" + e.message : ""));  // i18n-ok punctuation
       }
     };
   }

@@ -33,7 +33,7 @@
     row.className = "outline-row";
     row.style.paddingLeft = (8 + level * 14) + "px";
     const hasChildren = Array.isArray(item.items) && item.items.length > 0;
-    row.innerHTML = (hasChildren ? '<button class="outline-toggle" aria-label="展开">▸</button>' : '<span class="outline-dot"></span>') +
+    row.innerHTML = (hasChildren ? '<button class="outline-toggle" aria-label="' + PR.esc(PR.t("展开")) + '">▸</button>' : '<span class="outline-dot"></span>') +
       '<button class="outline-title"></button>';
     const title = row.querySelector(".outline-title");
     title.textContent = item.title || PR.t("未命名章节");
