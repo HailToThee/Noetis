@@ -66,7 +66,7 @@ API keys stay on your computer and are shown masked. Keys are stored separately 
 
 ### Use the local CS/AI English-Chinese model
 
-Noetis includes a **Local CS/AI EN-ZH (CPU)** engine for offline selection translation. The weights are on [HuggingFace](https://huggingface.co/HailToThee/Noetis-CSAI-EN-ZH); the code and training notes are on [GitHub](https://github.com/HailToThee/csai-desd-v1).
+Noetis includes a **Local CS/AI EN-ZH (CPU)** engine for offline selection translation. The weights are on [HuggingFace](https://huggingface.co/HailToThee/Noetis-CSAI-EN-ZH); in mainland China you can use [Baidu Pan](https://pan.baidu.com/s/1WUcFqudRE9CRBzUpq82zGg) (code `ritw`). The code and training notes are on [GitHub](https://github.com/HailToThee/csai-desd-v1).
 
 1. Install and start the local service:
 
