@@ -45,6 +45,13 @@ window.PR = window.PR || {};
     .replace(/\u00ad/g, "")
     .replace(/([A-Za-z])[-\u2010\u2011]\s*\n\s*(?=[a-z])/g, "$1");
 
+  /* Normalize a PDF selection without losing meaningful line breaks. */
+  PR.cleanSelection = (text) => PR.dehyphenate(String(text || ""))
+    .replace(/[ \t]+/g, " ")
+    .replace(/ *\n */g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
   /* 和 Python store.text_hash 一致：FNV-1a 32 位，按 UTF-16 码元 */
   PR.hashText = function (s) {
     let h = 0x811c9dc5;

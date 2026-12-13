@@ -117,7 +117,7 @@
   }
 
   function clean(text) {
-    return String(text || "").replace(/-\s*\n\s*(?=[a-z])/g, "").replace(/([^\n])\n(?=[^\n])/g, "$1 ").replace(/\s+/g, " ").trim();
+    return PR.cleanSelection(text);
   }
   function remember(text, translated, page) {
     const host = translatePane()?.querySelector("[data-tp-history]");

@@ -25,3 +25,11 @@ test("PDF selection removes a hyphen only at a lowercase line break", () => {
   assert.equal(PR.dehyphenate("pol-\nICY"), "pol-\nICY");
   assert.equal(PR.dehyphenate("state-of-the-art"), "state-of-the-art");
 });
+
+test("PDF selection keeps line breaks but normalizes spaces", () => {
+  const PR = util();
+  assert.equal(PR.cleanSelection("This is one.\nThis is two."), "This is one.\nThis is two.");
+  assert.equal(PR.cleanSelection("knowl-\nedge is here."), "knowledge is here.");
+  assert.equal(PR.cleanSelection("a   b"), "a b");
+  assert.equal(PR.cleanSelection("a\n\n\nb"), "a\n\nb");
+});
