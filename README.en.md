@@ -64,6 +64,26 @@ This works with OpenAI, DeepSeek, Zhipu, Alibaba DashScope, Kimi, SiliconFlow, O
 
 API keys stay on your computer and are shown masked. Keys are stored separately per base URL, so changing the URL does not carry the old key over.
 
+### Use the local CS/AI English-Chinese model
+
+Noetis includes a **Local CS/AI EN-ZH (CPU)** engine for offline selection translation. The weights are on [HuggingFace](https://huggingface.co/HailToThee/Noetis-CSAI-EN-ZH); the code and training notes are on [GitHub](https://github.com/HailToThee/csai-desd-v1).
+
+1. Install and start the local service:
+
+   ```bash
+   python3 -m venv ~/.local/share/noetis-csai/venv
+   ~/.local/share/noetis-csai/venv/bin/pip install -U pip
+   ~/.local/share/noetis-csai/venv/bin/pip install "csai-desd-translator[hf] @ git+https://github.com/HailToThee/csai-desd-v1.git"
+   ~/.local/share/noetis-csai/venv/bin/csai-serve --host 127.0.0.1 --port 8766
+   ```
+
+   The first run downloads the model (about 253MB). In mainland China you can set `HF_ENDPOINT=https://hf-mirror.com`.
+
+2. Open **Settings → Models → Translation**, choose **Local CS/AI EN-ZH (CPU)** as the selection engine, and set the service address to `http://127.0.0.1:8766`.
+3. Select an English passage and click **Translate**.
+
+Only English-to-Chinese is supported. If the service is not running, Noetis reports that the local translation service did not respond. The weights are for non-commercial research use only; see the [model card](https://huggingface.co/HailToThee/Noetis-CSAI-EN-ZH) for the license and territory restrictions.
+
 ### Examples
 
 | Service | Base URL | API format | Notes |
