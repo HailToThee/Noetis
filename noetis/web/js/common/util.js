@@ -54,7 +54,7 @@ window.PR = window.PR || {};
     .replace(/[ \t]{2,}/g, " ")
     .trim();
 
-  /* Rebuild selection text from DOM geometry so PDF layers without <br> still break lines and paragraphs. */
+  /* Rebuild selection text from DOM geometry: wrapped lines stay one paragraph, gaps/indents/short last lines start a new one. */
   PR.selectionText = function (range) {
     if (!range || !range.commonAncestorContainer) return "";
     const root = range.commonAncestorContainer.nodeType === 1
@@ -62,39 +62,49 @@ window.PR = window.PR || {};
       : range.commonAncestorContainer.parentElement;
     if (!root) return "";
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    const items = [];
-    let previous = null;
+    const pieces = [];
     let node;
     while ((node = walker.nextNode())) {
       if (!range.intersectsNode(node)) continue;
       const start = node === range.startContainer ? range.startOffset : 0;
       const end = node === range.endContainer ? range.endOffset : node.data.length;
       if (start >= end) continue;
-      const element = node.parentElement;
-      const rect = element?.getBoundingClientRect?.();
-      if (rect && previous) {
-        const height = Math.max(rect.height, previous.height) || 1;
-        const drop = rect.top - previous.top;
-        if (drop > height * .6) {
-          items.push({ br: true, drop: drop / height, indent: Math.abs(rect.left - previous.left) / height });
-        }
-      }
-      items.push({ text: node.data.slice(start, end) });
-      if (rect) previous = rect;
+      const rect = node.parentElement?.getBoundingClientRect?.();
+      pieces.push({ text: node.data.slice(start, end), rect: rect && rect.height ? rect : null });
     }
-    const drops = items.filter((item) => item.br).map((item) => item.drop);
-    const normal = drops.length ? Math.max(.8, Math.min(...drops)) : 0;
-    let out = "";
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
-      if (!item.br) { out += item.text; continue; }
-      let previousText = "";
-      for (let j = i - 1; j >= 0; j--) if (items[j].text != null) { previousText = items[j].text; break; }
-      let nextText = "";
-      for (let j = i + 1; j < items.length; j++) if (items[j].text != null) { nextText = items[j].text; break; }
-      const hyphen = /[A-Za-z][-\u2010\u2011]\s*$/.test(previousText) && /^\s*[a-z]/.test(nextText);
-      const paragraph = !hyphen && (item.drop > Math.max(normal * 1.45, normal + .45) || item.indent > 1.4);
-      out += paragraph ? "\n\n" : "\n";
+    const lines = [];
+    for (const piece of pieces) {
+      const last = lines[lines.length - 1];
+      if (!piece.rect) {
+        if (last) last.text += piece.text;
+        continue;
+      }
+      if (last && Math.abs(piece.rect.top - last.top) < Math.max(piece.rect.height, last.height) * .5) {
+        last.text += piece.text;
+        last.left = Math.min(last.left, piece.rect.left);
+        last.right = Math.max(last.right, piece.rect.right);
+        last.height = Math.max(last.height, piece.rect.height);
+      } else {
+        lines.push({ text: piece.text, top: piece.rect.top, left: piece.rect.left, right: piece.rect.right, height: piece.rect.height });
+      }
+    }
+    if (!lines.length) return "";
+    const drops = [];
+    for (let i = 1; i < lines.length; i++) {
+      const height = Math.max(lines[i].height, lines[i - 1].height) || 1;
+      drops.push((lines[i].top - lines[i - 1].top) / height);
+    }
+    const normalDrops = drops.filter((drop) => drop > .5 && drop < 3).sort((a, b) => a - b);
+    const normal = normalDrops.length ? normalDrops[Math.floor(normalDrops.length / 2)] : 1.2;
+    let out = lines[0].text;
+    for (let i = 1; i < lines.length; i++) {
+      const previous = lines[i - 1], current = lines[i];
+      const height = Math.max(current.height, previous.height) || 1;
+      const drop = (current.top - previous.top) / height;
+      const indent = (current.left - previous.left) / height;
+      const hyphen = /[A-Za-z][-\u2010\u2011]\s*$/.test(previous.text) && /^\s*[a-z]/.test(current.text);
+      const paragraph = !hyphen && (drop < 0 || drop > normal * 1.3 || indent > .8);
+      out += (paragraph ? "\n\n" : "\n") + current.text;
     }
     return out;
   };
