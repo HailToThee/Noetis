@@ -35,6 +35,10 @@
   let navigationPaintMs = 0;
   let pdfLoadMs = 0, firstPageLoadMs = 0, firstPageRenderMs = 0;
   let isSelecting = false, selectionEntry = null;
+  const annotationBindings = new WeakMap();
+  const escapeAttribute = (value) => (typeof CSS !== "undefined" && CSS.escape
+    ? CSS.escape(String(value))
+    : String(value).replace(/["\\]/g, "\\$&"));
 
   const pages = () => ((S.paper && S.paper.meta && S.paper.meta.pages) || []);
   const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
@@ -60,12 +64,7 @@
       getAnchorUrl: () => "#",
       goToPage: (page) => gotoPage(page),
       goToDestination: async (dest) => {
-        try {
-          const resolved = typeof dest === "string" ? await pdf.getDestination(dest) : dest;
-          if (!resolved) return;
-          const index = await pdf.getPageIndex(resolved[0]);
-          gotoPage(index + 1);
-        } catch (_) { /* Ignore broken internal destinations. */ }
+        await gotoDestination(dest);
       },
       executeNamedAction() {},
       executeSetOCGState() {},
@@ -188,6 +187,25 @@
     else entry.node.append(annotationDiv);
   }
 
+  function bindAnnotationElements(entry, annotations, annotationDiv) {
+    if (!annotations || !annotationDiv) return;
+    for (const annotation of annotations) {
+      if (!annotation || annotation.id == null) continue;
+      const element = annotationDiv.querySelector('[data-annotation-id="' + escapeAttribute(annotation.id) + '"]');
+      if (!element) continue;
+      const url = annotation.url || annotation.unsafeUrl || "";
+      if (annotation.dest == null && !url) continue;
+      annotationBindings.set(element, {
+        page: entry.number,
+        id: annotation.id,
+        dest: annotation.dest == null ? null : annotation.dest,
+        url,
+        title: annotation.title || annotation.contents || "",
+      });
+      element.setAttribute("data-noetis-link-preview", annotation.dest == null ? "external" : "internal");
+    }
+  }
+
   function queuePage(entry, priority) {
     if (!pdf || !entry) return;
     if (isSelecting && entry === selectionEntry) return;
@@ -302,9 +320,10 @@
 
       const annotationDiv = document.createElement("div");
       annotationDiv.className = "pdf-annotation-layer annotationLayer";
+      let annotations = [];
       if (pdfjs.AnnotationLayer) {
         try {
-          const annotations = await page.getAnnotations();
+          annotations = await page.getAnnotations();
           const layer = new pdfjs.AnnotationLayer({
             div: annotationDiv,
             page,
@@ -315,6 +334,7 @@
         } catch (_) { /* Annotations are optional. */ }
       }
       if (entry.renderToken !== token) return;
+      bindAnnotationElements(entry, annotations, annotationDiv);
       commitAnnotations(entry, annotationDiv);
       entry.renderedScale = scale;
       entry.lastUsed = ++touchTick;
@@ -590,7 +610,28 @@
     updateScale(next, false);
   }
 
-  async function gotoPage(page, y = null) {
+  async function resolveDestination(dest) {
+    if (PR.pdfDest?.resolve) return PR.pdfDest.resolve(pdf, dest);
+    try {
+      const resolved = typeof dest === "string" ? await pdf.getDestination(dest) : dest;
+      if (!Array.isArray(resolved) || !resolved.length) return null;
+      const index = await pdf.getPageIndex(resolved[0]);
+      if (!Number.isInteger(index) || index < 0) return null;
+      return { pageNumber: index + 1, x: 0, y: null };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function gotoDestination(dest) {
+    const resolved = await resolveDestination(dest);
+    if (!resolved) return false;
+    await gotoPage(resolved.pageNumber, resolved.y, resolved.x);
+    PR.emit("pdf-link-jump", { page: resolved.pageNumber });
+    return true;
+  }
+
+  async function gotoPage(page, y = null, x = null) {
     const total = pdf ? pdf.numPages : entries.length;
     current = clamp(Number(page) || 1, 1, total || 1);
     const entry = entries[current - 1];
@@ -600,8 +641,11 @@
         try {
           const proxy = await pdf.getPage(current);
           const viewport = proxy.getViewport({ scale });
-          const point = viewport.convertToViewportPoint(0, y);
+          const point = viewport.convertToViewportPoint(Number.isFinite(x) ? x : 0, y);
           scroller().scrollTop = Math.max(0, entry.node.offsetTop + point[1] - 60);
+          entry.node.classList.add("is-jump-target");
+          clearTimeout(entry.jumpTimer);
+          entry.jumpTimer = setTimeout(() => entry.node.classList.remove("is-jump-target"), 1200);
         } catch (_) { /* Keep page top for unusual destinations. */ }
       }
     }
@@ -896,6 +940,13 @@
     render,
     fit,
     gotoPage,
+    gotoDestination,
+    resolveDestination,
+    annotationFor: (element) => annotationBindings.get(element) || null,
+    pageEntry: (number) => entries[Number(number) - 1] || null,
+    isSelecting: () => isSelecting
+      || (typeof getSelection === "function" && !getSelection().isCollapsed)
+      || !!PR.$("#pdfselbar")?.classList.contains("open"),
     search,
     currentPage: () => current,
     document: () => pdf,
