@@ -167,11 +167,15 @@ test("resolves XYZ, FitH, FitR, Fit and numeric destinations", async () => {
   assert.equal(xyz.pageIndex, 0);
   assert.equal(xyz.x, 100);
   assert.equal(xyz.y, 700);
+  assert.equal(xyz.hasX, true);
+  assert.equal(xyz.hasY, true);
   assert.equal(xyz.zoom, 1.5);
 
   const fith = PR.pdfDest.parse([0, { name: "FitH" }, 600], 10, view);
   assert.equal(fith.x, 0);
   assert.equal(fith.y, 600);
+  assert.equal(fith.hasX, false);
+  assert.equal(fith.hasY, true);
 
   const fitr = PR.pdfDest.parse([0, { name: "FitR" }, 50, 100, 500, 700], 10, view);
   assert.deepEqual([...fitr.rect], [50, 100, 500, 700]);
@@ -315,8 +319,8 @@ test("clicking jump closes the card and navigates to the destination", async () 
 
 test("calculates preview scale, target scroll and card placement", () => {
   const { PR } = load();
-  const scale = PR.pdfLinkPreview._test.previewScale(612, 792, 678, 2, 4500000);
-  assert.ok(scale.cssScale >= 1.6 && scale.cssScale <= 2.6);
+  const scale = PR.pdfLinkPreview._test.previewScale(612, 792, 778, 2, 4500000);
+  assert.ok(scale.cssScale >= 1.65 && scale.cssScale <= 2.2);
   assert.ok(scale.outputScale <= 2);
 
   // Portrait page slightly wider than card: center horizontally to trim side margins cleanly
@@ -391,4 +395,44 @@ test("LRU eviction releases disconnected preview canvas memory", async () => {
   assert.equal(canvases[0].height, 0);
   assert.ok(canvases[1].width > 0);
   assert.ok(canvases[2].width > 0);
+});
+
+test("FitH destinations auto-detect left content margin and align scrollLeft + dot directly to text start", async () => {
+  const { controller, timers, ui } = makeController({
+    uiOptions: { width: 778, height: 420 },
+    resolved: { pageNumber: 2, x: 0, y: 643, hasX: false, hasY: true, view: [0, 0, 612, 792] },
+    createCanvas: () => {
+      const c = {
+        width: 0,
+        height: 0,
+        style: {},
+        getContext() {
+          return {
+            getImageData(_sx, _sy, sw, sh) {
+              const data = new Uint8ClampedArray(sw * sh * 4);
+              data.fill(255);
+              // Paint dark text pixels starting at x = ~18% of canvas width (108pt / 612pt)
+              const inkX = Math.round(sw * (108 / 612));
+              for (let y = 0; y < sh; y += 1) {
+                for (let x = inkX; x < inkX + 20 && x < sw; x += 1) {
+                  const i = (y * sw + x) * 4;
+                  data[i] = 20; data[i + 1] = 20; data[i + 2] = 20;
+                }
+              }
+              return { data };
+            },
+          };
+        },
+      };
+      return c;
+    },
+  });
+  controller.scheduleShow(link(), { dest: "cite.demo" }, rect);
+  timers.advance(240);
+  await settle();
+  assert.equal(ui.canvases.length, 1);
+  // Red dot should move off x=0 to just left of the detected content (~185px)
+  assert.ok(ui.canvases[0].vx > 150 && ui.canvases[0].vx < 220, `expected vx near 185, got ${ui.canvases[0].vx}`);
+  // Horizontal scroll should skip the empty white margin (~168px instead of 0)
+  assert.ok(ui.scrolls[0].left > 140 && ui.scrolls[0].left < 200, `expected scrollLeft near 168, got ${ui.scrolls[0].left}`);
 });

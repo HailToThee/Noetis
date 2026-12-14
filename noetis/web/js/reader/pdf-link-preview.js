@@ -16,13 +16,45 @@
   function previewScale(baseWidth, baseHeight, viewWidth, dpr, maxPixels) {
     const width = Math.max(1, viewWidth);
     const d = Math.max(1, Math.min(Number(dpr) || 1, 2));
-    let cssScale = clamp((width / Math.max(1, baseWidth)) * 1.62, 1.6, 2.6);
+    let cssScale = clamp((width / Math.max(1, baseWidth)) * 1.42, 1.65, 2.2);
     let outputScale = d;
     const pixels = baseWidth * cssScale * baseHeight * cssScale * outputScale * outputScale;
     if (pixels > maxPixels) {
       outputScale = Math.sqrt(maxPixels / Math.max(1, baseWidth * cssScale * baseHeight * cssScale));
     }
     return { cssScale, outputScale };
+  }
+
+  function detectContentLeft(canvas, cssWidth, cssHeight, vy) {
+    if (!canvas || !canvas.width || !canvas.height || cssWidth <= 0 || cssHeight <= 0) return null;
+    let ctx;
+    try { ctx = canvas.getContext("2d"); } catch (_) { return null; }
+    if (!ctx || typeof ctx.getImageData !== "function") return null;
+    const scaleX = canvas.width / cssWidth;
+    const scaleY = canvas.height / cssHeight;
+    const y0 = Math.max(0, Math.floor((vy - 24) * scaleY));
+    const y1 = Math.min(canvas.height, Math.ceil((vy + 220) * scaleY));
+    const bandH = y1 - y0;
+    if (bandH <= 0) return null;
+    let data;
+    try { data = ctx.getImageData(0, y0, canvas.width, bandH).data; } catch (_) { return null; }
+    const w = canvas.width;
+    const startX = Math.floor(w * 0.01);
+    const stepY = Math.max(1, Math.floor(bandH / 80));
+    const stepX = Math.max(1, Math.floor(w / 600));
+    let minX = w;
+    for (let y = 0; y < bandH; y += stepY) {
+      const rowOffset = y * w * 4;
+      for (let x = startX; x < minX; x += stepX) {
+        const idx = rowOffset + x * 4;
+        if (data[idx] < 245 || data[idx + 1] < 245 || data[idx + 2] < 245) {
+          minX = x;
+          break;
+        }
+      }
+    }
+    if (minX >= w) return null;
+    return minX / scaleX;
   }
 
   function targetScroll(vx, vy, contentWidth, contentHeight, canvasWidth, canvasHeight) {
@@ -34,9 +66,9 @@
         const centered = Math.round(maxLeft / 2);
         left = (vx >= centered + 12 && vx <= centered + contentWidth - 12)
           ? centered
-          : clamp(vx - 36, 0, maxLeft);
+          : clamp(vx - 26, 0, maxLeft);
       } else {
-        left = clamp(vx - 36, 0, maxLeft);
+        left = clamp(vx - 26, 0, maxLeft);
       }
     }
     return {
@@ -267,10 +299,22 @@
       }
       if (!item || my !== generation) return;
       const point = item.viewport.convertToViewportPoint(resolved.x, resolved.y);
-      const vx = clamp(point[0], 0, item.cssWidth);
+      let vx = clamp(point[0], 0, item.cssWidth);
       const vy = clamp(point[1], 0, item.cssHeight);
+      const pageLeft = Array.isArray(resolved.view) ? resolved.view[0] : 0;
+      const missingX = resolved.hasX === false || (resolved.hasX == null && resolved.x <= pageLeft + 2) || resolved.x <= pageLeft + 2;
+      let scrollTargetX = vx;
+      if (missingX) {
+        const detected = detectContentLeft(item.canvas, item.cssWidth, item.cssHeight, vy);
+        if (detected != null) {
+          scrollTargetX = detected;
+          vx = clamp(detected - 10, 6, item.cssWidth);
+        }
+      }
       ui.canvas(item.canvas, item.cssWidth, item.cssHeight, vx, vy);
-      const scroll = targetScroll(vx, vy, viewWidth, viewHeight, item.cssWidth, item.cssHeight);
+      const actualWidth = Math.max(1, ui.contentWidth());
+      const actualHeight = Math.max(1, ui.contentHeight());
+      const scroll = targetScroll(scrollTargetX, vy, actualWidth, actualHeight, item.cssWidth, item.cssHeight);
       ui.scrollTo(scroll.top, scroll.left);
       ui.ready();
       if (!hoverCard && !hoverLink && !request.link.matches?.(":hover")) scheduleHide();
@@ -385,7 +429,7 @@
         card.style.visibility = "hidden";
         card.style.left = "0px";
         card.style.top = "0px";
-        const width = card.offsetWidth || 680;
+        const width = card.offsetWidth || 780;
         const height = card.offsetHeight || 458;
         const host = document.querySelector("#originalMain")?.getBoundingClientRect();
         const at = placeCard(rect, width, height, window.innerWidth, window.innerHeight, host);
@@ -395,11 +439,11 @@
       },
       contentWidth() {
         ensure();
-        return scroll.offsetWidth || 678;
+        return scroll.clientWidth || scroll.offsetWidth || 778;
       },
       contentHeight() {
         ensure();
-        return scroll.offsetHeight || 420;
+        return scroll.clientHeight || scroll.offsetHeight || 420;
       },
       canvas(canvas, width, height, vx, vy) {
         ensure();
@@ -497,6 +541,7 @@
     _test: {
       createController,
       previewScale,
+      detectContentLeft,
       targetScroll,
       placeCard,
       clamp,

@@ -451,7 +451,7 @@ body.view-original #jobState { display: none !important; }
 
 /* PDF internal-link hover preview */
 .pdf-link-preview {
-  position: fixed; z-index: 64; width: min(680px, 82vw);
+  position: fixed; z-index: 64; width: min(780px, 88vw);
   background: var(--surface); color: var(--ink);
   border: 1px solid var(--rule); border-radius: 12px;
   box-shadow: var(--shadow-lg); overflow: hidden; pointer-events: auto;

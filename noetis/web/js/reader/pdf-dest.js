@@ -10,24 +10,27 @@
     const target = array[1];
     const name = typeof target === "string" ? target : (target && typeof target.name === "string" ? target.name : "");
     let x = box[0], y = box[3], rect = null;
+    let hasX = false, hasY = false;
     if (name === "XYZ") {
-      if (Number.isFinite(array[2])) x = array[2];
-      if (Number.isFinite(array[3])) y = array[3];
+      if (Number.isFinite(array[2])) { x = array[2]; hasX = true; }
+      if (Number.isFinite(array[3])) { y = array[3]; hasY = true; }
     } else if (name === "FitH" || name === "FitBH") {
-      if (Number.isFinite(array[2])) y = array[2];
+      if (Number.isFinite(array[2])) { y = array[2]; hasY = true; }
     } else if (name === "FitR") {
-      if (Number.isFinite(array[2])) x = array[2];
-      if (Number.isFinite(array[5])) y = array[5];
+      if (Number.isFinite(array[2])) { x = array[2]; hasX = true; }
+      if (Number.isFinite(array[5])) { y = array[5]; hasY = true; }
       if ([array[2], array[3], array[4], array[5]].every(Number.isFinite)) {
         rect = [array[2], array[3], array[4], array[5]];
       }
     } else if (name === "FitV" || name === "FitBV") {
-      if (Number.isFinite(array[2])) x = array[2];
+      if (Number.isFinite(array[2])) { x = array[2]; hasX = true; }
     }
     return {
       pageIndex,
       x,
       y,
+      hasX,
+      hasY,
       name,
       zoom: name === "XYZ" && Number.isFinite(array[4]) ? array[4] : null,
       rect,
