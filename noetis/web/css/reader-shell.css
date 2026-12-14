@@ -451,7 +451,7 @@ body.view-original #jobState { display: none !important; }
 
 /* PDF internal-link hover preview */
 .pdf-link-preview {
-  position: fixed; z-index: 64; width: min(560px, 76vw);
+  position: fixed; z-index: 64; width: min(680px, 82vw);
   background: var(--surface); color: var(--ink);
   border: 1px solid var(--rule); border-radius: 12px;
   box-shadow: var(--shadow-lg); overflow: hidden; pointer-events: auto;
@@ -478,7 +478,7 @@ body.view-original #jobState { display: none !important; }
   background: var(--accent-soft); color: var(--ink);
 }
 .pdf-link-preview-scroll {
-  position: relative; height: min(360px, 48vh); overflow: auto;
+  position: relative; height: min(420px, 54vh); overflow: auto;
   overscroll-behavior: contain; background: var(--surface-2);
 }
 .pdf-link-preview-stage { position: relative; display: inline-block; min-width: 1px; min-height: 1px; }

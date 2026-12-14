@@ -16,8 +16,7 @@
   function previewScale(baseWidth, baseHeight, viewWidth, dpr, maxPixels) {
     const width = Math.max(1, viewWidth);
     const d = Math.max(1, Math.min(Number(dpr) || 1, 2));
-    // Overscan slightly (~8%) to trim blank PDF side margins so text columns fill the card width cleanly.
-    let cssScale = clamp((width / Math.max(1, baseWidth)) * 1.08, 0.9, 1.35);
+    let cssScale = clamp((width / Math.max(1, baseWidth)) * 1.62, 1.6, 2.6);
     let outputScale = d;
     const pixels = baseWidth * cssScale * baseHeight * cssScale * outputScale * outputScale;
     if (pixels > maxPixels) {
@@ -386,8 +385,8 @@
         card.style.visibility = "hidden";
         card.style.left = "0px";
         card.style.top = "0px";
-        const width = card.offsetWidth || 520;
-        const height = card.offsetHeight || 360;
+        const width = card.offsetWidth || 680;
+        const height = card.offsetHeight || 458;
         const host = document.querySelector("#originalMain")?.getBoundingClientRect();
         const at = placeCard(rect, width, height, window.innerWidth, window.innerHeight, host);
         card.style.left = Math.round(at.left) + "px";
@@ -396,11 +395,11 @@
       },
       contentWidth() {
         ensure();
-        return scroll.offsetWidth || 558;
+        return scroll.offsetWidth || 678;
       },
       contentHeight() {
         ensure();
-        return scroll.offsetHeight || 360;
+        return scroll.offsetHeight || 420;
       },
       canvas(canvas, width, height, vx, vy) {
         ensure();

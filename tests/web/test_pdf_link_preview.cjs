@@ -315,8 +315,8 @@ test("clicking jump closes the card and navigates to the destination", async () 
 
 test("calculates preview scale, target scroll and card placement", () => {
   const { PR } = load();
-  const scale = PR.pdfLinkPreview._test.previewScale(612, 792, 558, 2, 4500000);
-  assert.ok(scale.cssScale >= 0.9 && scale.cssScale <= 1.15);
+  const scale = PR.pdfLinkPreview._test.previewScale(612, 792, 678, 2, 4500000);
+  assert.ok(scale.cssScale >= 1.6 && scale.cssScale <= 2.6);
   assert.ok(scale.outputScale <= 2);
 
   // Portrait page slightly wider than card: center horizontally to trim side margins cleanly
