@@ -66,7 +66,7 @@ API Key 只保存在本机，界面上显示为打码值；不同接口地址的
 
 ### 使用本地 CS/AI 英中模型
 
-Noetis 内置「本地 CS/AI 英中 (CPU)」引擎，用本地服务做英译中划词翻译，不需要联网或 API Key。模型权重在 [HuggingFace](https://huggingface.co/HailToThee/Noetis-CSAI-EN-ZH)，国内可以用[百度网盘](https://pan.baidu.com/s/1WUcFqudRE9CRBzUpq82zGg)（提取码 `ritw`）；代码和训练说明在 [GitHub](https://github.com/HailToThee/csai-desd-v1)。
+Noetis 内置「本地 CS/AI 英中 (CPU)」引擎，用本地服务做英译中划词翻译，不需要联网或 API Key。模型权重在 [HuggingFace](https://huggingface.co/HailToThee/Noetis-CSAI-EN-ZH)，国内可以用[百度网盘](https://pan.baidu.com/s/1WUcFqudRE9CRBzUpq82zGg)（提取码 `q25n`）；代码和训练说明在 [GitHub](https://github.com/HailToThee/csai-desd-v1)。
 
 1. 安装并启动本地服务：
 
