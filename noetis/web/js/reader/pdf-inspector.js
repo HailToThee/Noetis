@@ -204,6 +204,10 @@
   PR.chatOpen = () => state.open && state.tab === "chat";
 
   PR.clearTranslationCache = () => cache.clear();
+  PR.refreshInspectorTranslation = () => {
+    const text = source()?.value?.trim();
+    if (text && state.open && state.tab === "translate") translate(text, state.page, true);
+  };
   PR.openInspectorTranslation = (text, page) => { state.page = page; open("translate", true); const s = source(); if (s) { s.value = clean(text); } translate(text, page); return true; };
   PR.inspectorTranslationAuto = (text, page) => {
     if (!state.open || state.tab !== "translate" || !state.auto) return false;
@@ -232,7 +236,7 @@
     }
     if (event.target.closest("[data-tp-settings]")) return PR.openTranslationSettings?.();
     if (event.target.closest("[data-inspector-settings]")) return PR.openTranslationSettings?.();
-    if (event.target.closest("[data-tp-run]")) return translate(source()?.value, state.page, false);
+    if (event.target.closest("[data-tp-run]")) return translate(source()?.value, state.page, true);
     if (event.target.closest("[data-tp-retry]")) return translate(source()?.value, state.page, true);
     if (event.target.closest("[data-tp-copy]")) { navigator.clipboard.writeText(result()?.textContent || "").then(() => PR.toast(PR.t("已复制"))); return; }
     if (event.target.closest("[data-tp-ai]")) return PR.chatAsk?.({ anchor: "head", quote: source()?.value || "", page: state.page, source: state.page ? "P." + state.page : "", draft: "请解释这段的术语和长难句：" });  // i18n-ok prompt for the model

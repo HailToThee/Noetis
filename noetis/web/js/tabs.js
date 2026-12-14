@@ -337,7 +337,12 @@
     if (!pr?.canAsk?.()) throw new Error(t("没有可用的翻译模型"));
     return pr.api("/api/p/" + id + "/translate-visible", { method: "POST", body: { texts } });
   }
-  window.noetisTabs = { open, select, close, syncFont, translateInteractive, translateVisible, setSnapshotCovered,
+  function clearTranslationCache() {
+    for (const tab of tabs.values()) {
+      try { tab.frame.contentWindow?.PR?.clearTranslationCache?.(); } catch (_) {}
+    }
+  }
+  window.noetisTabs = { open, select, close, syncFont, clearTranslationCache, translateInteractive, translateVisible, setSnapshotCovered,
     saveAll: () => Promise.all([...tabs.values()].map(save)), keyboard };
   window.noetisDesktop?.onBeforeQuit(() => window.noetisTabs.saveAll());
   create("library", "/", t("文献库")); select("library");

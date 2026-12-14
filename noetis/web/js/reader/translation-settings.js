@@ -246,8 +246,10 @@
         const saved = await PR.api("/api/translate/rules", { method: "POST", body: rulesState });
         rulesState = saved;
         PR.clearTranslationCache?.();
+        try { window.parent?.noetisTabs?.clearTranslationCache?.(); } catch (_) {}
         dialog().classList.remove("open");
         PR.toast(PR.t("已保存 {n} 条翻译规则", { n: (saved.rules || []).length }));
+        PR.refreshInspectorTranslation?.();
       } catch (e) { PR.toast(PR.t("保存失败：{msg}", { msg: e.message })); }
       return;
     }

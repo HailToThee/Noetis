@@ -105,3 +105,26 @@ class TranslationRulesTest(unittest.TestCase):
                 res = selection.translate(ws, {"text": "We train a transformer model."})
             self.assertEqual(res["translation"], "使用 Transformer 进行训练。")
             self.assertIn("Transformer -> Transformer", seen_prompts[0])
+
+    def test_plural_forms_and_distinct_placeholders(self):
+        cfg = {
+            "enabled": True,
+            "rules": [
+                {"source": "Transformer", "target": "111", "case_sensitive": False, "enabled": True},
+                {"source": "policy", "target": "策略", "case_sensitive": False, "enabled": True},
+                {"source": "loss", "target": "损失", "case_sensitive": False, "enabled": True},
+            ],
+        }
+        self.assertEqual(rules.exact_match("Transformers", cfg), "111")
+        self.assertEqual(rules.exact_match("policies", cfg), "策略")
+        text = "Distinct from Transformers, state-of-the-art Transformers optimize policies and losses."
+        protected, tokens = rules.protect(text, cfg)
+        self.assertNotIn("Transformer", protected)
+        self.assertNotIn("policies", protected)
+        self.assertNotIn("losses", protected)
+        self.assertEqual(len(tokens), 4)
+        # All placeholders must be distinct and share no common 2-char prefix (safe for local NLLB no_repeat_ngram_size=3).
+        prefixes = {tok[:2] for tok, _ in tokens}
+        self.assertEqual(len(prefixes), 4)
+        restored = rules.restore(protected, tokens)
+        self.assertEqual(restored, "Distinct from 111, state-of-the-art 111 optimize 策略 and 损失.")

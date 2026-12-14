@@ -100,6 +100,17 @@ def _active_rules(data: dict | None = None) -> list[dict]:
 def _compile_rule(rule: dict) -> re.Pattern[str]:
     src = rule["source"]
     pattern = re.escape(src)
+    # For case-insensitive English terms (e.g. Transformer, policy, rollout, LLM),
+    # also match regular plural forms (Transformers, policies, rollouts, LLMs)
+    # unless a more specific rule already matched earlier (rules are sorted longest-first).
+    if not rule.get("case_sensitive") and (len(src) >= 3 or src.isupper()) and re.search(r"[A-Za-z]$", src):
+        lower = src.lower()
+        if re.search(r"[^aeiou]y$", lower):
+            pattern = re.escape(src[:-1]) + r"(?:y|ies)"
+        elif re.search(r"(?:s|x|z|ch|sh)$", lower):
+            pattern = re.escape(src) + r"(?:es)?"
+        else:
+            pattern = re.escape(src) + r"s?"
     if _ASCII_WORD.match(src[0]):
         pattern = r"(?<![A-Za-z0-9_])" + pattern
     if _ASCII_WORD.match(src[-1]):
@@ -109,15 +120,12 @@ def _compile_rule(rule: dict) -> re.Pattern[str]:
 
 
 def exact_match(text: str, data: dict | None = None) -> str | None:
-    """If the entire selection equals one active rule source, return its target directly."""
+    """If the entire selection equals one active rule source (or its plural), return its target directly."""
     stripped = str(text or "").strip()
     if not stripped:
         return None
     for rule in _active_rules(data):
-        if rule.get("case_sensitive"):
-            if stripped == rule["source"]:
-                return rule["target"]
-        elif stripped.lower() == rule["source"].lower():
+        if _compile_rule(rule).fullmatch(stripped):
             return rule["target"]
     return None
 
@@ -131,11 +139,21 @@ def matched_rules(text: str, data: dict | None = None) -> list[dict]:
     return out
 
 
-def _pick_prefix(text: str) -> str:
-    prefix = "ZXQ"
-    while prefix in text.upper():
-        prefix += "Q"
-    return prefix
+_TAG_LEFT = ("XQ", "VZ", "YJ", "QK", "ZV", "JX", "WQ", "KV", "ZJ", "QX", "VK", "JW")
+_TAG_RIGHT = ("K", "M", "W", "P", "B", "H", "N", "R", "D", "F", "G", "T")
+
+
+def _next_token(index: int, text_upper: str, used: set[str]) -> str:
+    """Generate distinct MT-safe placeholders without shared n-grams (safe under no_repeat_ngram_size)."""
+    n = index
+    while True:
+        left = _TAG_LEFT[n % len(_TAG_LEFT)]
+        right = _TAG_RIGHT[(n // len(_TAG_LEFT) + n) % len(_TAG_RIGHT)]
+        cand = f"{left}{n}{right}"
+        if cand not in text_upper and cand not in used:
+            used.add(cand)
+            return cand
+        n += 1
 
 
 def protect(text: str, data: dict | None = None) -> tuple[str, list[tuple[str, str]]]:
@@ -143,7 +161,8 @@ def protect(text: str, data: dict | None = None) -> tuple[str, list[tuple[str, s
     active = _active_rules(data)
     if not active or not text:
         return text, []
-    prefix = _pick_prefix(text)
+    text_upper = text.upper()
+    used: set[str] = set()
     tokens: list[tuple[str, str]] = []
     protected = text
 
@@ -151,7 +170,7 @@ def protect(text: str, data: dict | None = None) -> tuple[str, list[tuple[str, s
         regex = _compile_rule(rule)
 
         def repl(_match, target=rule["target"]):
-            token = f"{prefix}{len(tokens)}XZ"
+            token = _next_token(len(tokens), text_upper, used)
             tokens.append((token, target))
             return token
 
