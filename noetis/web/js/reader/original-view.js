@@ -876,10 +876,12 @@
   document.addEventListener("copy", (event) => {
     const selection = getSelection();
     if (!selection || selection.isCollapsed || !event.clipboardData || !selection.rangeCount) return;
-    const node = selection.getRangeAt(0).startContainer;
+    const range = selection.getRangeAt(0);
+    const node = range.startContainer;
     const element = node.nodeType === 1 ? node : node.parentElement;
     if (!element?.closest("#originalMain .pdf-text-layer")) return;
-    event.clipboardData.setData("text/plain", clean(selection.toString()));
+    const raw = PR.selectionText ? PR.selectionText(range) : selection.toString();
+    event.clipboardData.setData("text/plain", clean(raw || selection.toString()));
     event.preventDefault();
   });
 

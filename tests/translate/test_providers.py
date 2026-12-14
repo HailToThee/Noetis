@@ -40,6 +40,16 @@ class ProviderTest(unittest.TestCase):
         with self.assertRaises(providers.ProviderError):
             providers.translate("你好", {"provider": "local", "local": {}}, "zh", "en")
 
+    def test_baidu_preserves_paragraph_blank_lines(self):
+        def fake_open(*args, **kwargs):
+            return json.dumps({"trans_result": [{"dst": "第一段。"}, {"dst": "第二段。"}]}).encode()
+
+        with mock.patch.object(providers, "_open", side_effect=fake_open):
+            out = providers.translate("Para one.\n\nPara two.", {"provider": "baidu", "baidu": {
+                "appid": "id", "key": "secret",
+            }}, "en", "zh")
+        self.assertEqual(out, "第一段。\n\n第二段。")
+
 
 if __name__ == "__main__":
     unittest.main()

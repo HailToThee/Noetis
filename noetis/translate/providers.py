@@ -114,6 +114,7 @@ def _chunks(text: str, limit: int = 5000) -> list[str]:
 def _baidu(text: str, o: dict, source: str, target: str) -> str:
     appid, key = str(o.get("appid") or "").strip(), str(o.get("key") or "").strip()
     if not appid or not key: raise ProviderError(tr("百度翻译还没填 AppID 或密钥"))
+    sep = "\n\n" if "\n\n" in text else "\n"
     parts = []
     for chunk in _chunks(text):
         salt = str(random.randint(32768, 65536))
@@ -122,7 +123,7 @@ def _baidu(text: str, o: dict, source: str, target: str) -> str:
         data = _json(_open(BAIDU_URL, body, {"Content-Type": "application/x-www-form-urlencoded"}, float(o.get("timeout") or DEFAULT_TIMEOUT)))
         if data.get("error_code"): raise ProviderError(tr("百度翻译错误 {code}：{msg}", code=data["error_code"], msg=data.get("error_msg") or ""))
         parts.extend(str(item.get("dst") or "") for item in data.get("trans_result") or [])
-    return "\n".join(parts)
+    return sep.join(parts)
 
 
 def _pe(value: str) -> str:

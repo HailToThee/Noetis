@@ -47,31 +47,47 @@ window.PR = window.PR || {};
 
   /* Normalize a PDF selection into paragraphs: join wrapped lines, keep blank lines. */
   PR.cleanSelection = (text) => PR.dehyphenate(String(text || ""))
+    .replace(/\r\n?/g, "\n")
     .replace(/[ \t]+/g, " ")
     .replace(/ *\n */g, "\n")
     .replace(/\n{3,}/g, "\n\n")
+    .replace(/([\u4e00-\u9fff，。！？；：、（）])\n(?!\n)(?=[\u4e00-\u9fff])/g, "$1")
     .replace(/([^\n])\n(?!\n)/g, "$1 ")
     .replace(/[ \t]{2,}/g, " ")
     .trim();
 
-  /* Rebuild selection text from DOM geometry: wrapped lines stay one paragraph, gaps/indents/short last lines start a new one. */
+  /* Rebuild selection text from DOM geometry: keep wrapped lines/math/columns together, split true paragraphs. */
   PR.selectionText = function (range) {
     if (!range || !range.commonAncestorContainer) return "";
     const root = range.commonAncestorContainer.nodeType === 1
       ? range.commonAncestorContainer
       : range.commonAncestorContainer.parentElement;
     if (!root) return "";
+    const hasPdfLayer = !!(root.closest?.(".pdf-text-layer") || root.querySelector?.(".pdf-text-layer"));
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     const pieces = [];
     let node;
     while ((node = walker.nextNode())) {
       if (!range.intersectsNode(node)) continue;
+      const parent = node.parentElement;
+      if (hasPdfLayer && parent && !parent.closest?.(".pdf-text-layer")) continue;
       const start = node === range.startContainer ? range.startOffset : 0;
       const end = node === range.endContainer ? range.endOffset : node.data.length;
       if (start >= end) continue;
-      const rect = node.parentElement?.getBoundingClientRect?.();
-      pieces.push({ text: node.data.slice(start, end), rect: rect && rect.height ? rect : null });
+      const text = node.data.slice(start, end);
+      const wsOnly = /^\s+$/.test(text);
+      const rawRect = !wsOnly ? parent?.getBoundingClientRect?.() : null;
+      const rect = rawRect && rawRect.height > 0 ? {
+        top: rawRect.top,
+        bottom: rawRect.bottom ?? (rawRect.top + rawRect.height),
+        left: rawRect.left,
+        right: rawRect.right ?? (rawRect.left + (rawRect.width || 0)),
+        height: rawRect.height,
+      } : null;
+      const page = parent?.closest?.(".om-page, .pv-page, [data-page]") || null;
+      pieces.push({ text, rect, page, wsOnly });
     }
+
     const lines = [];
     for (const piece of pieces) {
       const last = lines[lines.length - 1];
@@ -79,32 +95,141 @@ window.PR = window.PR || {};
         if (last) last.text += piece.text;
         continue;
       }
-      if (last && Math.abs(piece.rect.top - last.top) < Math.max(piece.rect.height, last.height) * .5) {
-        last.text += piece.text;
+      const pTop = piece.rect.top, pBot = piece.rect.bottom, pH = piece.rect.height;
+      const pMid = (pTop + pBot) / 2;
+      let sameLine = false;
+      if (last && piece.page === last.page) {
+        const lMid = (last.bodyTop + last.bodyBot) / 2;
+        const maxH = Math.max(pH, last.bodyH);
+        const minH = Math.min(pH, last.bodyH);
+        const verticalOverlap = pTop < last.bodyBot - minH * .1 && pBot > last.bodyTop + minH * .1;
+        const midClose = Math.abs(pMid - lMid) < maxH * .45;
+        // Superscripts, subscripts, and inline math sit immediately to the right within +-0.65 line height.
+        const inlineScript = piece.rect.left >= last.right - maxH * .6
+          && pTop >= last.bodyTop - last.bodyH * .65
+          && pBot <= last.bodyBot + last.bodyH * .65;
+        sameLine = verticalOverlap || midClose || inlineScript;
+      }
+      if (sameLine) {
+        const needSpace = last.text && !/\s$/.test(last.text) && !/^\s/.test(piece.text)
+          && (piece.rect.left - last.right) > last.bodyH * .18;
+        last.text += (needSpace ? " " : "") + piece.text;
         last.left = Math.min(last.left, piece.rect.left);
         last.right = Math.max(last.right, piece.rect.right);
-        last.height = Math.max(last.height, piece.rect.height);
+        const pWidth = Math.max(0, piece.rect.right - piece.rect.left);
+        if (pH >= last.bodyH * .82 && (pWidth > last.bodyW || (pH > last.bodyH * 1.05 && pWidth >= last.bodyH))) {
+          last.bodyTop = pTop;
+          last.bodyBot = pBot;
+          last.bodyH = pH;
+          last.bodyW = Math.max(last.bodyW, pWidth);
+        }
       } else {
-        lines.push({ text: piece.text, top: piece.rect.top, left: piece.rect.left, right: piece.rect.right, height: piece.rect.height });
+        const pWidth = Math.max(0, piece.rect.right - piece.rect.left);
+        lines.push({
+          text: piece.text,
+          page: piece.page,
+          bodyTop: pTop,
+          bodyBot: pBot,
+          bodyH: pH,
+          bodyW: pWidth,
+          left: piece.rect.left,
+          right: piece.rect.right,
+        });
       }
     }
     if (!lines.length) return "";
-    const drops = [];
-    for (let i = 1; i < lines.length; i++) {
-      const height = Math.max(lines[i].height, lines[i - 1].height) || 1;
-      drops.push((lines[i].top - lines[i - 1].top) / height);
+
+    // Partition lines into column/page runs so column or page wraps never trigger false paragraph breaks.
+    const heights = lines.map((l) => l.bodyH).sort((a, b) => a - b);
+    const globalH = heights[Math.floor(heights.length / 2)] || 12;
+    const cols = [];
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i], prev = lines[i - 1];
+      const pageBreak = prev && line.page !== prev.page;
+      const colJump = prev && !pageBreak && (
+        line.bodyTop < prev.bodyTop - Math.max(line.bodyH, prev.bodyH) * .8
+        || (line.left - prev.right > globalH * 1.5 && line.bodyTop < prev.bodyTop + globalH * .5)
+      );
+      if (!cols.length || pageBreak || colJump) cols.push([]);
+      line.col = cols.length - 1;
+      line.colBreak = !!(pageBreak || colJump);
+      cols[line.col].push(line);
     }
-    const normalDrops = drops.filter((drop) => drop > .5 && drop < 3).sort((a, b) => a - b);
-    const normal = normalDrops.length ? normalDrops[Math.floor(normalDrops.length / 2)] : 1.2;
+
+    const colStats = cols.map((group) => {
+      const hs = group.map((l) => l.bodyH).sort((a, b) => a - b);
+      const bodyH = hs[Math.floor(hs.length / 2)] || globalH;
+      const left = Math.min(...group.map((l) => l.left));
+      const right = Math.max(...group.map((l) => l.right));
+      const drops = [];
+      for (let i = 1; i < group.length; i++) {
+        const h = Math.max(group[i].bodyH, group[i - 1].bodyH) || bodyH;
+        const d = (group[i].bodyTop - group[i - 1].bodyTop) / h;
+        if (d > .6 && d < 2.8) drops.push(d);
+      }
+      drops.sort((a, b) => a - b);
+      const rawNormal = drops.length ? drops[Math.floor((drops.length - 1) * .3)] : 1.2;
+      const normal = Math.min(1.45, Math.max(1.0, rawNormal));
+      return { bodyH, left, right, width: right - left, normal, count: group.length };
+    });
+    const maxColWidth = Math.max(...colStats.map((c) => c.width));
+    for (const c of colStats) {
+      if (c.count < 3 && maxColWidth > c.width) c.right = Math.max(c.right, c.left + maxColWidth);
+      c.width = c.right - c.left;
+    }
+
+    const endsSentence = (s) => /[.!?。！？:：]["'”’)\]\d]*$/.test(s.trim());
+    const startsLower = (s) => /^[a-z]/.test(s.trim());
+    const isList = (s) => /^(?:[•·▪▸‣◦*-]\s+|\(?\d+[.)]\s+|\([a-z]\)\s+)/.test(s.trim());
+    const isHeadingText = (s) => /^(?:\d+(?:\.\d+)*\.?\s+[A-Z\u4e00-\u9fff]|(?:Abstract|Introduction|Related Work|Background|Method|Methods|Methodology|Experiments|Results|Discussion|Conclusion|Conclusions|References|Appendix|Acknowledgments?)\b)/i.test(s.trim()) && s.trim().length <= 120;
+
     let out = lines[0].text;
     for (let i = 1; i < lines.length; i++) {
-      const previous = lines[i - 1], current = lines[i];
-      const height = Math.max(current.height, previous.height) || 1;
-      const drop = (current.top - previous.top) / height;
-      const indent = (current.left - previous.left) / height;
-      const hyphen = /[A-Za-z][-\u2010\u2011]\s*$/.test(previous.text) && /^\s*[a-z]/.test(current.text);
-      const paragraph = !hyphen && (drop < 0 || drop > normal * 1.3 || indent > .8);
-      out += (paragraph ? "\n\n" : "\n") + current.text;
+      const prev = lines[i - 1], curr = lines[i];
+      const prevText = prev.text.trim(), currText = curr.text.trim();
+      const prevCol = colStats[prev.col], currCol = colStats[curr.col];
+      const bodyH = Math.max(prev.bodyH, curr.bodyH, currCol.bodyH) || 1;
+      const hyphen = /[A-Za-z][-\u2010\u2011]\s*$/.test(prevText) && /^[a-z]/.test(currText);
+      if (hyphen) { out += "\n" + curr.text; continue; }
+
+      const drop = (curr.bodyTop - prev.bodyTop) / bodyH;
+      const prevIndent = (prev.left - prevCol.left) / bodyH;
+      const currIndent = (curr.left - currCol.left) / bodyH;
+      const prevEnded = endsSentence(prevText);
+      const currLower = startsLower(currText);
+      const currList = isList(currText);
+      const heading = (prev.bodyH > prevCol.bodyH * 1.15 && prevText.length <= 120)
+        || (curr.bodyH > currCol.bodyH * 1.15 && currText.length <= 120)
+        || (isHeadingText(prevText) && !/[.!?。！？]$/.test(prevText))
+        || (isHeadingText(currText) && prevEnded);
+
+      const hangingWrap = isList(prevText) && !prevEnded;
+      const hasIndent = !hangingWrap && currIndent >= .75 && (i === 1 || prevIndent < .5 || prevEnded) && !currLower;
+
+      const firstWord = (currText.match(/^\S+/) || [""])[0];
+      const charW = Math.min(bodyH * .85, Math.max(bodyH * .35, (curr.right - curr.left) / Math.max(1, currText.length)));
+      const firstWordW = firstWord.length * charW;
+      const trailing = prevCol.right - prev.right;
+      const hasWideCol = prevCol.width >= bodyH * 14;
+      const shortLastLine = hasWideCol && prevEnded && !currLower
+        && trailing > Math.max(firstWordW + bodyH * 1.4, prevCol.width * .14);
+
+      let paragraph = false;
+      if (curr.colBreak) {
+        paragraph = hasIndent || currList || heading || shortLastLine;
+      } else {
+        const normal = currCol.normal;
+        const bigGap = drop > Math.max(normal * 1.55, normal + .55);
+        const modestGap = drop > Math.max(normal * 1.25, normal + .25);
+        const midClause = /[,;(\[—–-]$/.test(prevText) && currLower;
+        paragraph = (!midClause && bigGap)
+          || heading
+          || currList
+          || hasIndent
+          || shortLastLine
+          || (modestGap && !currLower && prevEnded);
+      }
+      out += (paragraph ? "\n\n" : "\n") + curr.text;
     }
     return out;
   };
