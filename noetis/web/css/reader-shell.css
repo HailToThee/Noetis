@@ -233,10 +233,64 @@ body.view-original #originalMain { display: block; }
 .pdf-note-page { color: var(--ink-3); font: 10px var(--ui); margin: 0 2px 3px; }
 .pdf-notes-empty { color: var(--ink-3); font: 12px/1.7 var(--ui); padding: 12px; }
 .pdf-note-panel-item:hover .pdf-note-card { border-color: var(--accent); }
+#pdfselbar {
+  max-width: calc(100vw - 16px);
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 4px;
+  border-radius: 12px;
+  box-shadow: var(--shadow-lg);
+}
+#pdfselbar .pdf-sel-row { display: flex; align-items: center; gap: 1px; flex-wrap: wrap; }
 #pdfselbar .pdf-sel-colors { display: inline-flex; align-items: center; gap: 3px; padding: 0 2px; }
 #pdfselbar .pdf-color-dot { width: 18px; height: 18px; min-width: 18px; padding: 0; border-radius: 50%; }
 #pdfselbar .pdf-sel-divider { width: 1px; height: 18px; background: var(--rule); margin: 0 2px; }
-#pdfselbar { max-width: calc(100vw - 16px); flex-wrap: wrap; }
+#pdfselbar .pdf-sel-inline-toggle { font-size: 12px; color: var(--ink-3); padding: 0 8px; }
+#pdfselbar .pdf-sel-inline-toggle.on { color: var(--ink); font-weight: 500; }
+#pdfselbar .pdf-sel-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--rule-2); flex: none; }
+#pdfselbar .pdf-sel-inline-toggle.on .pdf-sel-dot { background: var(--accent); }
+#pdfselbar .pdf-sel-tr {
+  width: min(440px, calc(100vw - 28px));
+  margin-top: 5px;
+  padding-top: 6px;
+  border-top: 1px solid var(--rule);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+#pdfselbar .pdf-sel-tr[hidden] { display: none; }
+#pdfselbar .pdf-sel-tr-body {
+  max-height: 220px;
+  min-height: 36px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font: 13.5px/1.75 var(--reader-zh);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+#pdfselbar .pdf-sel-tr-body[aria-busy="true"] { color: var(--ink-3); font-size: 12.5px; }
+#pdfselbar .pdf-sel-tr-foot {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 2px;
+}
+#pdfselbar .pdf-sel-tr-foot button {
+  height: 24px;
+  padding: 0 7px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  border-radius: 6px;
+}
+#pdfselbar .pdf-sel-tr-foot button:hover { color: var(--ink); background: var(--accent-soft); }
+#pdfselbar .pdf-sel-tr-foot [data-pdf-sel="open-tr"] { margin-left: auto; }
 .om-empty { color: var(--ink-3); text-align: center; padding: 80px 20px; font: 14px/1.8 var(--ui); }
 #originalMain,
 #bar,

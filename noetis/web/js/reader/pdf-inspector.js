@@ -95,16 +95,33 @@
   }
 
   const cache = new Map();
+  const inflight = new Map();
+  const inlineKey = "noetis-pdf-inline-translate";
   let requestSeq = 0;
   const translatePane = () => PR.$("#pdfInspector [data-pane='translate']");
   const source = () => translatePane()?.querySelector("[data-tp-source]");
   const result = () => translatePane()?.querySelector("[data-tp-result]");
+
+  const getInlineEnabled = () => {
+    const savedVal = PR.ls.get(inlineKey, null);
+    return savedVal == null ? true : !!savedVal;
+  };
+  const setInlineEnabled = (on) => {
+    const val = !!on;
+    PR.ls.set(inlineKey, val);
+    const cb = translatePane()?.querySelector("[data-tp-inline]");
+    if (cb) cb.checked = val;
+    PR.emit?.("pdf-inline-translate-changed", val);
+    return val;
+  };
+  PR.pdfInlineTranslate = { get: getInlineEnabled, set: setInlineEnabled };
 
   function translateHtml() {
     return '<div class="tp-controls"><label><span>' + PR.t("引擎") + '</span><select class="input" data-tp-engine>' +
       [["llm", PR.t("跟随翻译模型")], ["baidu", PR.t("百度翻译")], ["alibaba", PR.t("阿里翻译")]].map(([v, l]) => '<option value="' + v + '">' + l + "</option>").join("") + '</select></label>' +
       '<label><span>' + PR.t("方向") + '</span><select class="input" data-tp-dir><option value="auto">' + PR.t("自动互译") + '</option><option value="zh">' + PR.t("任意 → 中文") + '</option><option value="en">' + PR.t("中 → 英") + '</option></select></label>' +
       '<label class="tp-auto"><input type="checkbox" data-tp-auto checked> ' + PR.t("划词自动翻译") + '</label>' +
+      '<label class="tp-auto"><input type="checkbox" data-tp-inline checked> ' + PR.t("浮条直接翻译") + '</label>' +
       '<button class="btn sm line" data-tp-rules title="' + PR.t("术语/翻译规则") + '">' + PR.t("规则") + '</button>' +
       '<button class="btn sm line" data-tp-test>' + PR.t("测试连接") + '</button><button class="btn icon" data-tp-settings title="' + PR.t("翻译 API 设置") + '">⚙</button></div>' +
       '<div class="tp-source"><div class="tp-label"><span>' + PR.t("原文") + '</span><button class="linkish" data-tp-fold>' + PR.t("折叠") + '</button></div>' +
@@ -127,24 +144,46 @@
     if (host) host.innerHTML = state.history.map((h, i) => '<button class="tp-history-item" data-tp-history-i="' + i + '">' + PR.esc(h.text.slice(0, 90)) + "</button>").join("");
     PR.ls.set(tkey, { auto: state.auto, history: state.history });
   }
+  async function fetchTranslation(rawText, page, force) {
+    const text = clean(rawText);
+    if (!text) return "";
+    const engine = translatePane()?.querySelector("[data-tp-engine]")?.value || "default";
+    const dir = translatePane()?.querySelector("[data-tp-dir]")?.value || "auto";
+    const fromLang = dir === "en" ? "zh" : "auto";
+    const toLang = dir === "en" ? "en" : dir === "zh" ? "zh" : "auto";
+    const key = engine + "\0" + dir + "\0" + text;
+    if (!force && cache.has(key)) return cache.get(key);
+    if (!force && inflight.has(key)) return inflight.get(key);
+    const req = PR.api("/api/p/" + PR.pid + "/translate-selection", {
+      method: "POST",
+      body: { anchor: null, text, page: page || null, from_lang: fromLang, to_lang: toLang },
+    }).then((data) => {
+      const translated = data.translation || "";
+      cache.set(key, translated);
+      remember(text, translated, page);
+      return translated;
+    }).finally(() => {
+      if (inflight.get(key) === req) inflight.delete(key);
+    });
+    inflight.set(key, req);
+    return req;
+  }
+  PR.fetchSelectionTranslation = fetchTranslation;
+
   async function translate(text, page, force) {
     text = clean(text);
     if (!text || !result()) return;
     const box = result();
-    const engine = translatePane()?.querySelector("[data-tp-engine]")?.value || "llm";
+    const engine = translatePane()?.querySelector("[data-tp-engine]")?.value || "default";
     const dir = translatePane()?.querySelector("[data-tp-dir]")?.value || "auto";
-    const fromLang = dir === "en" ? "zh" : "auto";
-    const toLang = dir === "en" ? "en" : dir === "zh" ? "zh" : "auto";
     const key = engine + "\0" + dir + "\0" + text;
     const seq = ++requestSeq;
     if (!force && cache.has(key)) { box.textContent = cache.get(key); return; }
     box.textContent = PR.t("正在翻译…"); box.setAttribute("aria-busy", "true");
     try {
-      const data = await PR.api("/api/p/" + PR.pid + "/translate-selection", { method: "POST", body: { anchor: null, text, page: page || null, from_lang: fromLang, to_lang: toLang } });
+      const translated = await fetchTranslation(text, page, force);
       if (seq !== requestSeq) return;
-      cache.set(key, data.translation || "");
-      box.textContent = data.translation || PR.t("没有译文");
-      remember(text, data.translation || "", page);
+      box.textContent = translated || PR.t("没有译文");
     } catch (error) {
       if (seq === requestSeq) box.textContent = PR.t("翻译失败：{msg}", { msg: error.message });
     } finally { if (seq === requestSeq) box.setAttribute("aria-busy", "false"); }
@@ -179,6 +218,7 @@
     if (!translatePane().dataset.ready) {
       translatePane().innerHTML = translateHtml(); translatePane().dataset.ready = "1";
       const auto = translatePane().querySelector("[data-tp-auto]"); auto.checked = !!state.auto;
+      const inlineCb = translatePane().querySelector("[data-tp-inline]"); if (inlineCb) inlineCb.checked = getInlineEnabled();
       PR.api("/api/translate/providers").then(d => {
         const sel = translatePane().querySelector("[data-tp-engine]");
         if (!sel || !d.providers) return;
@@ -203,7 +243,7 @@
   PR.toggleChat = (force) => open("chat", force == null ? (state.tab !== "chat" || !state.open) : !!force);
   PR.chatOpen = () => state.open && state.tab === "chat";
 
-  PR.clearTranslationCache = () => cache.clear();
+  PR.clearTranslationCache = () => { cache.clear(); inflight.clear(); };
   PR.refreshInspectorTranslation = () => {
     const text = source()?.value?.trim();
     if (text && state.open && state.tab === "translate") translate(text, state.page, true);
@@ -248,7 +288,8 @@
   });
   root().addEventListener("change", (event) => {
     if (event.target.matches("[data-tp-auto]")) { state.auto = event.target.checked; PR.ls.set(tkey, { auto: state.auto, history: state.history }); }
-    if (event.target.matches("[data-tp-engine]")) { PR.api("/api/config", { method: "POST", body: { selection_translation: { provider: event.target.value } } }).catch(() => {}); }
+    if (event.target.matches("[data-tp-inline]")) { setInlineEnabled(event.target.checked); }
+    if (event.target.matches("[data-tp-engine]")) { PR.clearTranslationCache(); PR.api("/api/config", { method: "POST", body: { selection_translation: { provider: event.target.value } } }).catch(() => {}); }
     if (event.target.matches("[data-info]")) saveInfo(event.target.dataset.info, event.target.value);
   });
   root().addEventListener("blur", (event) => { if (event.target.matches("[data-info]")) saveInfo(event.target.dataset.info, event.target.value); }, true);

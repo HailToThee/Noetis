@@ -2180,5 +2180,11 @@
   "高亮：{color}": "Highlight: {color}",
   "黄色": "Yellow",
   "展开": "Expand",
-  "每行一条规则，例如：\nTransformer\nDAgger\nflow matching = 流匹配\n（只写原文表示保持原词不翻译）": "One rule per line, for example:\nTransformer\nDAgger\nflow matching = flow matching\n(an original term alone keeps it untranslated)"
+  "每行一条规则，例如：\nTransformer\nDAgger\nflow matching = 流匹配\n（只写原文表示保持原词不翻译）": "One rule per line, for example:\nTransformer\nDAgger\nflow matching = flow matching\n(an original term alone keeps it untranslated)",
+  "浮条直接翻译": "Inline popup translation",
+  "浮译": "Inline",
+  "浮条直接翻译：已开启（点击关闭）": "Inline popup translation: On (click to turn off)",
+  "浮条直接翻译：已关闭（点击开启）": "Inline popup translation: Off (click to turn on)",
+  "重译": "Retry",
+  "侧栏打开": "Open in sidebar"
 }
