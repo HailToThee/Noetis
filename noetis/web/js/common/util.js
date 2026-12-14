@@ -45,14 +45,16 @@ window.PR = window.PR || {};
     .replace(/\u00ad/g, "")
     .replace(/([A-Za-z])[-\u2010\u2011]\s*\n\s*(?=[a-z])/g, "$1");
 
-  /* Normalize a PDF selection without losing meaningful line breaks. */
+  /* Normalize a PDF selection into paragraphs: join wrapped lines, keep blank lines. */
   PR.cleanSelection = (text) => PR.dehyphenate(String(text || ""))
     .replace(/[ \t]+/g, " ")
     .replace(/ *\n */g, "\n")
     .replace(/\n{3,}/g, "\n\n")
+    .replace(/([^\n])\n(?!\n)/g, "$1 ")
+    .replace(/[ \t]{2,}/g, " ")
     .trim();
 
-  /* Rebuild selection text from DOM geometry so PDF layers without <br> still break lines. */
+  /* Rebuild selection text from DOM geometry so PDF layers without <br> still break lines and paragraphs. */
   PR.selectionText = function (range) {
     if (!range || !range.commonAncestorContainer) return "";
     const root = range.commonAncestorContainer.nodeType === 1
@@ -60,7 +62,7 @@ window.PR = window.PR || {};
       : range.commonAncestorContainer.parentElement;
     if (!root) return "";
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    const parts = [];
+    const items = [];
     let previous = null;
     let node;
     while ((node = walker.nextNode())) {
@@ -70,13 +72,31 @@ window.PR = window.PR || {};
       if (start >= end) continue;
       const element = node.parentElement;
       const rect = element?.getBoundingClientRect?.();
-      if (previous && rect && rect.top - previous.top > Math.max(rect.height, previous.height) * .6) {
-        parts.push("\n");
+      if (rect && previous) {
+        const height = Math.max(rect.height, previous.height) || 1;
+        const drop = rect.top - previous.top;
+        if (drop > height * .6) {
+          items.push({ br: true, drop: drop / height, indent: Math.abs(rect.left - previous.left) / height });
+        }
       }
-      parts.push(node.data.slice(start, end));
+      items.push({ text: node.data.slice(start, end) });
       if (rect) previous = rect;
     }
-    return parts.join("");
+    const drops = items.filter((item) => item.br).map((item) => item.drop);
+    const normal = drops.length ? Math.max(.8, Math.min(...drops)) : 0;
+    let out = "";
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (!item.br) { out += item.text; continue; }
+      let previousText = "";
+      for (let j = i - 1; j >= 0; j--) if (items[j].text != null) { previousText = items[j].text; break; }
+      let nextText = "";
+      for (let j = i + 1; j < items.length; j++) if (items[j].text != null) { nextText = items[j].text; break; }
+      const hyphen = /[A-Za-z][-\u2010\u2011]\s*$/.test(previousText) && /^\s*[a-z]/.test(nextText);
+      const paragraph = !hyphen && (item.drop > Math.max(normal * 1.45, normal + .45) || item.indent > 1.4);
+      out += paragraph ? "\n\n" : "\n";
+    }
+    return out;
   };
 
   /* 和 Python store.text_hash 一致：FNV-1a 32 位，按 UTF-16 码元 */
