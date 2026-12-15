@@ -1,4 +1,5 @@
 """Incremental, in-memory full-text index of passages in the active library."""
+import hashlib
 import math
 import re
 import threading
@@ -6,6 +7,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 from ..translate.prompts import _block_text
+from ..chat import paper_text
 from .store import DataReadError, file_version
 
 _WORDS = re.compile(r"[\u3400-\u9fff]+|[^\W_]+", re.UNICODE)
@@ -32,12 +34,43 @@ class Passage:
         return dict(paper=self.paper, title=self.title, anchor=self.anchor, text=self.text)
 
 
+def _extract_version(ws):
+    """extract 目录及其中 page-*.txt 的最新改动，用来让索引缓存失效。"""
+    folder = ws.root / "extract"
+    try:
+        directory = folder.stat()
+    except OSError:
+        return "0"
+    latest = 0
+    digest = hashlib.sha1()
+    try:
+        for path in sorted(folder.glob("page-*.txt")):
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            latest = max(latest, stat.st_mtime_ns)
+            digest.update(f"{path.name}:{stat.st_mtime_ns}:{stat.st_size}\n".encode())
+    except OSError:
+        pass
+    return f"{directory.st_mtime_ns:x}-{latest:x}-{digest.hexdigest()}"
+
+
 def passages(ws):
     paper = ws.load("paper") or {}
     meta = paper.get("meta") or {}
     title = meta.get("display_title") or meta.get("title_zh") or meta.get("title_en") or ws.id
+    blocks = paper.get("blocks") or []
+    if not blocks:
+        for page in paper_text.load_pages(ws):
+            text = page.text
+            for start in range(0, len(text), 900):
+                excerpt = text[start:start + 900].strip()
+                if excerpt:
+                    yield Passage(ws.id, title, f"page-{page.n}", excerpt, Counter(terms(excerpt)))
+        return
     edits = (ws.load("reader") or {}).get("edits") or {}
-    for block in paper.get("blocks") or []:
+    for block in blocks:
         anchor = block.get("id")
         if not anchor or block.get("type") in {"heading", "reference"}:
             continue
@@ -66,7 +99,7 @@ class PassageIndex:
             for ws in workspaces:
                 if allowed is not None and ws.id not in allowed:
                     continue
-                version = (file_version(ws.paper_path), file_version(ws.reader_path))
+                version = (file_version(ws.paper_path), file_version(ws.reader_path), _extract_version(ws))
                 old = self._papers.get(ws.id)
                 if old and old[0] == version:
                     live[ws.id] = old

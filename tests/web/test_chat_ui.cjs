@@ -369,3 +369,23 @@ test("saved attachments use scoped URLs and malformed image paths are ignored", 
   assert.ok(!r.panel.innerHTML.includes("../../config.json"));
   assert.ok(!r.panel.innerHTML.includes("javascript:alert"));
 });
+
+test("chat requests carry the current page and keep the first reference page priority", async () => {
+  const r = await reader();
+  r.PR.originalView = { currentPage: () => 7 };
+  r.nodes.get("#chatInput").value = "这一页讲了什么";
+  const sending = r.click("send");
+  await settled();
+  assert.equal(r.requests[0].page, 7);
+  r.finish();
+  await sending;
+
+  r.PR.chatAsk({ anchor: "head", quote: "page three quote", page: 3, source: "P.3" });
+  await settled();
+  r.nodes.get("#chatInput").value = "解释引用的这句";
+  const sendingRef = r.click("send");
+  await settled();
+  assert.equal(r.requests[1].page, 3);
+  r.finish();
+  await sendingRef;
+});

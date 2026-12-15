@@ -228,6 +228,50 @@ class OpenCodeRuntimeTest(unittest.TestCase):
         self.assertEqual(pieces, ["已自动降级到 low 档回答"])
         self.assertEqual(seen_models, ["opencode-go/deepseek-v4.1-flash#none", "opencode-go/deepseek-v4.1-flash#low"])
 
+    def test_sync_chat_files_copies_extract_without_chars_and_removes_stale(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source"
+            work = Path(directory) / "work"
+            (source / "extract").mkdir(parents=True)
+            work.mkdir()
+            (source / "paper.json").write_text('{"blocks": []}', encoding="utf-8")
+            (source / "reader.json").write_text('{"notes": {}}', encoding="utf-8")
+            (source / "extract" / "page-001.txt").write_text("first page", encoding="utf-8")
+            (source / "extract" / "page-002.txt").write_text("second page", encoding="utf-8")
+            (source / "extract" / "page-001.chars.json").write_text("[]", encoding="utf-8")
+            opencode_cli._sync_chat_files(source, work)
+            self.assertEqual((work / "paper.json").read_text(encoding="utf-8"), '{"blocks": []}')
+            self.assertEqual((work / "reader.json").read_text(encoding="utf-8"), '{"notes": {}}')
+            self.assertEqual((work / "extract" / "page-001.txt").read_text(encoding="utf-8"), "first page")
+            self.assertEqual((work / "extract" / "page-002.txt").read_text(encoding="utf-8"), "second page")
+            self.assertFalse((work / "extract" / "page-001.chars.json").exists())
+            # 目标目录里的过期页、误放的 chars.json 和子目录都要清掉。
+            (work / "extract" / "page-009.txt").write_text("stale", encoding="utf-8")
+            (work / "extract" / "page-002.chars.json").write_text("[]", encoding="utf-8")
+            (work / "extract" / "nested").mkdir()
+            (work / "extract" / "nested" / "page-001.txt").write_text("nested", encoding="utf-8")
+            # 只重传大小或 mtime 变了的文件。
+            page = source / "extract" / "page-001.txt"
+            page.write_text("first page updated", encoding="utf-8")
+            old = page.stat()
+            os.utime(page, ns=(old.st_atime_ns, old.st_mtime_ns + 1_000_000_000))
+            with patch.object(opencode_cli.shutil, "copy2", wraps=opencode_cli.shutil.copy2) as copy:
+                opencode_cli._sync_chat_files(source, work)
+            copied = [Path(call.args[0]).name for call in copy.call_args_list]
+            self.assertEqual(copied, ["page-001.txt"])
+            self.assertEqual((work / "extract" / "page-001.txt").read_text(encoding="utf-8"), "first page updated")
+            self.assertFalse((work / "extract" / "page-009.txt").exists())
+            self.assertFalse((work / "extract" / "page-002.chars.json").exists())
+            self.assertFalse((work / "extract" / "nested").exists())
+            # 源页删除后目标同步删除；源里的 chars.json 永远不会被带过去。
+            (source / "extract" / "page-002.txt").unlink()
+            opencode_cli._sync_chat_files(source, work)
+            self.assertFalse((work / "extract" / "page-002.txt").exists())
+            self.assertEqual((source / "extract" / "page-001.chars.json").read_text(encoding="utf-8"), "[]")
+            self.assertFalse((work / "extract" / "page-001.chars.json").exists())
+
     def test_context_window_is_resolved_from_opencode_model_list(self):
         import io
         opencode_cli.model_context_windows.cache_clear()

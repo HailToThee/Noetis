@@ -100,16 +100,31 @@ def handle(self, ws, body: dict):
                 send({"sources": sources, "missing": missing})
                 evidence = library_search.evidence_prompt(found)
             prompt_messages = [convo[-1]] if followup else convo
+            seen_pages = {
+                page for message in past if message.get("role") == "user"
+                for page in (message.get("context_pages") or [])
+                if chat._page_number(page) is not None
+            }
+            seen_pages = seen_pages or None
             fresh_prompt = ""
             if followup:
                 fresh_prompt = chat.prompt(ws, convo, user["anchor"], user["quote"], ecfg["engine"], refs,
                                            answer_style=style, context_scope=body.get("context_scope", "paper"),
-                                           evidence=evidence, custom_prompt=template["prompt"] if template else "")
+                                           evidence=evidence, custom_prompt=template["prompt"] if template else "",
+                                           page=user.get("page"), seen_pages=seen_pages)
                 fresh_prompt += documents.context((past + [user])[-chat.HISTORY:])
             prompt_text = chat.prompt(ws, prompt_messages, user["anchor"], user["quote"], ecfg["engine"], refs,
                                       answer_style=style, context_scope=body.get("context_scope", "paper"), evidence=evidence,
-                                      custom_prompt=template["prompt"] if template else "", followup=followup)
+                                      custom_prompt=template["prompt"] if template else "", followup=followup,
+                                      page=user.get("page"), seen_pages=seen_pages)
             prompt_text += documents.context([user] if followup else (past + [user])[-chat.HISTORY:])
+            if scope is None and not ((ws.load("paper") or {}).get("blocks") or []):
+                included = chat.context_pages(ws, text, user.get("page"), chat._ref_pages(refs),
+                                              followup=followup, seen_pages=seen_pages,
+                                              context_scope=body.get("context_scope", "paper"),
+                                              has_focus=bool(user["anchor"] or refs or user["quote"]))
+                if included:
+                    user["context_pages"] = included
             sink: list[str] = []
             if scope is not None and not sources and not (refs or attachments or user["documents"]):
                 pieces.append(tr("没有找到相关段落"))

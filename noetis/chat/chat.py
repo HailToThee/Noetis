@@ -25,11 +25,13 @@ from ..app.i18n import tr
 from ..app.log import log
 from ..translate.prompts import _block_text, _glossary_items
 from ..library.store import Workspace
+from . import paper_text, pdf_context
 
 HISTORY = 12  # 带上最近几轮对话
 COLOR_NAMES = {"yellow": "黄", "green": "绿", "blue": "蓝", "pink": "红"}  # i18n-ok
 MARKS_BUDGET = 9000  # 标记部分最多带多少字
 PAPER_BUDGET = 30000  # 各种问答方式都带上正文，长论文各段取节选，保留后面的结果和结论
+FOLLOWUP_BUDGET = 12000  # PDF 会话追问只补新命中的页面，避免把整本正文再塞一遍
 
 
 # ---------- 提示词 ----------
@@ -43,54 +45,138 @@ def _source_text(block: dict) -> str:
     return text
 
 
-def _context(ws: Workspace, anchor: str | None, quote: str, refs: list[dict] | None = None) -> str:
+def _page_number(value) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return int(value)
+    text = str(value or "").strip()
+    return int(text) if text.isdigit() else None
+
+
+def _ref_pages(refs: list[dict] | None) -> list[int]:
+    pages = []
+    for ref in refs or []:
+        page = _page_number(ref.get("page"))
+        if page is not None and page not in pages:
+            pages.append(page)
+    return pages
+
+
+def _pdf_ref_context(pages, refs, primary_anchor, primary_quote, main_page) -> list[str]:
+    """PDF-only 引用上下文：每处引用都给附近原文，不依赖 paper.json 的 block id。"""
+    extra = [r for r in (refs or []) if r.get("anchor") != primary_anchor or (r.get("quote") or "") != primary_quote]
+    if not extra:
+        return []
+    parts = []
+    for ref in extra[:12]:
+        quote = (ref.get("quote") or "").strip()
+        ref_page = _page_number(ref.get("page")) or main_page
+        found_page, nearby = paper_text.quote_context(pages, quote, ref_page) if quote else (None, "")
+        page = found_page or ref_page
+        label = f"[第 {page} 页]" if page else "[PDF]"
+        body = ""
+        if quote:
+            body += f"读者选中：「{quote[:800]}」"
+        if nearby:
+            body += ("\n  附近原文：" if body else "附近原文：") + nearby[:1400]
+        if not body:
+            body = "读者引用了这一处。"
+        parts.append(f"{label} {body}")
+    return parts
+
+
+def _context(ws: Workspace, anchor: str | None, quote: str, refs: list[dict] | None = None, page: int | None = None) -> str:
     paper = ws.load("paper")
     meta = paper.get("meta", {})
-    blocks = paper.get("blocks", [])
+    blocks = paper.get("blocks", []) or []
     lines = [f"论文：《{meta.get('title_zh') or ''}》{meta.get('title_en') or ''}，{meta.get('authors', '')[:200]}。"]  # i18n-ok
+    pages = None
     abstract = next((_block_text(b) for b in blocks if b.get("role") == "abstract"), "")
+    if not abstract:
+        abstract = str(meta.get("abstract_en") or meta.get("abstract") or "").strip()
+    if not abstract:
+        pages = paper_text.load_pages(ws)
+        abstract = paper_text.abstract_section(pages)
     if abstract:
         lines.append("摘要：" + abstract[:1500])  # i18n-ok
-    idx = next((i for i, b in enumerate(blocks) if b.get("id") == anchor), None)
-    if idx is not None:
-        h = next((b for b in reversed(blocks[:idx + 1]) if b.get("type") == "heading"), None)
-        if h:
-            lines.append(f"读者正在读的章节：{h.get('num', '')} {h.get('zh') or h.get('en', '')}")  # i18n-ok
-        selected = {anchor, *(r.get("anchor") for r in refs or [])}
-        near = [b for b in blocks[max(0, idx - 3): idx + 3] if b.get("id") not in selected]
-        if near:
-            lines.append("附近的段落：\n" + "\n\n".join(f"[{b['id']}] {_block_text(b)[:1200]}" for b in near))  # i18n-ok
-        focus = blocks[idx]
-        source, translation = _source_text(focus), _block_text(focus)
-        lines.append(f"读者指着的段落 [{focus['id']}]：\n" + source)  # i18n-ok
-        if translation and translation != source:
-            lines.append("译文：" + translation)  # i18n-ok
+    if blocks:
+        idx = next((i for i, b in enumerate(blocks) if b.get("id") == anchor), None)
+        if idx is not None:
+            h = next((b for b in reversed(blocks[:idx + 1]) if b.get("type") == "heading"), None)
+            if h:
+                lines.append(f"读者正在读的章节：{h.get('num', '')} {h.get('zh') or h.get('en', '')}")  # i18n-ok
+            selected = {anchor, *(r.get("anchor") for r in refs or [])}
+            near = [b for b in blocks[max(0, idx - 3): idx + 3] if b.get("id") not in selected]
+            if near:
+                lines.append("附近的段落：\n" + "\n\n".join(f"[{b['id']}] {_block_text(b)[:1200]}" for b in near))  # i18n-ok
+            focus = blocks[idx]
+            source, translation = _source_text(focus), _block_text(focus)
+            lines.append(f"读者指着的段落 [{focus['id']}]：\n" + source)  # i18n-ok
+            if translation and translation != source:
+                lines.append("译文：" + translation)  # i18n-ok
+        if quote:
+            lines.append(f"读者选中的原话：「{quote}」")  # i18n-ok
+        extra = [r for r in (refs or []) if r.get("anchor") != anchor or (r.get("quote") or "") != quote]
+        if extra:
+            by_id = {b.get("id"): b for b in blocks}
+            parts = []
+            for r in extra[:12]:
+                b = by_id.get(r.get("anchor")) or {}
+                q = (r.get("quote") or "").strip()
+                parts.append(f"[{r.get('anchor')}] " + (f"读者选中：「{q[:800]}」\n  所在段落：" if q else "") + _source_text(b)[:1200])  # i18n-ok
+            lines.append("读者引用了这几处（问题可能是在问它们之间的关系）：\n" + "\n".join(parts))  # i18n-ok
+        gl = _glossary_items(paper)
+        if gl:
+            lines.append("术语表：" + "；".join(gl[:80]))  # i18n-ok
+        return "\n\n".join(lines)
+    # PDF-only：没有块 id；用页码、选中的原话和本地段落定位。
+    if pages is None:
+        pages = paper_text.load_pages(ws)
+    selected = bool(anchor or refs or quote)
+    if page is not None and not selected:
+        lines.append(f"读者当前正在看第 {_page_number(page)} 页。")  # i18n-ok
     if quote:
+        found_page, nearby = paper_text.quote_context(pages, quote, page)
         lines.append(f"读者选中的原话：「{quote}」")  # i18n-ok
-    extra = [r for r in (refs or []) if r.get("anchor") != anchor or (r.get("quote") or "") != quote]
-    if extra:
-        by_id = {b.get("id"): b for b in blocks}
-        parts = []
-        for r in extra[:12]:
-            b = by_id.get(r.get("anchor")) or {}
-            q = (r.get("quote") or "").strip()
-            parts.append(f"[{r.get('anchor')}] " + (f"读者选中：「{q[:800]}」\n  所在段落：" if q else "") + _source_text(b)[:1200])  # i18n-ok
-        lines.append("读者引用了这几处（问题可能是在问它们之间的关系）：\n" + "\n".join(parts))  # i18n-ok
+        if nearby:
+            lines.append(f"选中位置附近的原文（第 {found_page} 页）：\n{nearby[:1800]}")  # i18n-ok
+    elif anchor and anchor != "head" and page is not None:
+        lines.append(f"读者当前正在看第 {_page_number(page)} 页。")  # i18n-ok
+    extra_parts = _pdf_ref_context(pages, refs, anchor, quote, page)
+    if extra_parts:
+        lines.append("读者引用了这几处（问题可能是在问它们之间的关系）：\n" + "\n".join(extra_parts))  # i18n-ok
     gl = _glossary_items(paper)
     if gl:
         lines.append("术语表：" + "；".join(gl[:80]))  # i18n-ok
     return "\n\n".join(lines)
 
 
-def _turn_context(ws: Workspace, anchor: str | None, quote: str, refs: list[dict] | None = None) -> str:
+def _turn_context(ws: Workspace, anchor: str | None, quote: str, refs: list[dict] | None = None, page: int | None = None) -> str:
     """Only the material added by this turn: heading, anchor paragraph and new quotes."""
     paper = ws.load("paper")
     meta = paper.get("meta", {})
-    blocks = paper.get("blocks", [])
+    blocks = paper.get("blocks", []) or []
     lines = []
     title = (meta.get("title_zh") or "") + (meta.get("title_en") or "")
     if title:
         lines.append(f"论文：《{title}》")  # i18n-ok
+    if not blocks:
+        pages = paper_text.load_pages(ws)
+        selected = bool(anchor or refs or quote)
+        if page is not None and not selected:
+            lines.append(f"读者当前正在看第 {_page_number(page)} 页。")  # i18n-ok
+        if quote:
+            found_page, nearby = paper_text.quote_context(pages, quote, page)
+            lines.append(f"读者选中的原话：「{quote}」")  # i18n-ok
+            if nearby:
+                lines.append(f"选中位置附近的原文（第 {found_page} 页）：\n{nearby[:1800]}")  # i18n-ok
+        elif anchor and anchor != "head" and page is not None:
+            lines.append(f"读者当前正在看第 {_page_number(page)} 页。")  # i18n-ok
+        extra_parts = _pdf_ref_context(pages, refs, anchor, quote, page)
+        if extra_parts:
+            lines.append("读者补充引用了这几处：\n" + "\n".join(extra_parts))  # i18n-ok
+        return "\n\n".join(lines)
     idx = next((i for i, b in enumerate(blocks) if b.get("id") == anchor), None)
     if idx is not None:
         heading = next((b for b in reversed(blocks[:idx + 1]) if b.get("type") == "heading"), None)
@@ -115,10 +201,29 @@ def _turn_context(ws: Workspace, anchor: str | None, quote: str, refs: list[dict
     return "\n\n".join(lines)
 
 
-def _paper_context(ws: Workspace) -> str:
+def context_pages(ws: Workspace, query: str = "", current_page=None, ref_pages=None, *,
+                  followup: bool = False, seen_pages=None,
+                  context_scope: str = "paper", has_focus: bool = False) -> list[int]:
+    """本次提示词实际附入的 PDF 完整页码，供会话追问去重。"""
+    paper = ws.load("paper") or {}
+    if paper.get("blocks"):
+        return []
+    if not followup and context_scope == "selection" and has_focus:
+        return []
+    plan = (pdf_context.followup_plan(ws, query, current_page, ref_pages, seen_pages, PAPER_BUDGET, FOLLOWUP_BUDGET)
+            if followup else pdf_context.paper_plan(ws, query, current_page, ref_pages, PAPER_BUDGET))
+    return plan.get("pages", [])
+
+
+def _paper_context(ws: Workspace, query: str = "", current_page=None, ref_pages=None) -> str:
     """跨段或全文问题也能读到后面的结果；明确标出未提供的内容。"""
     paper = ws.load("paper")
-    blocks = paper.get("blocks", [])
+    blocks = paper.get("blocks", []) or []
+    if not blocks:
+        plan = pdf_context.paper_plan(ws, query, current_page, ref_pages, PAPER_BUDGET)
+        if not plan.get("text"):
+            return "论文正文尚未提供；只能依据摘要、引用和当前段落回答。"  # i18n-ok
+        return plan["text"]
     parts = []
     for b in blocks:
         text = _source_text(b)
@@ -156,7 +261,19 @@ def _marks(ws: Workspace, colors: set[str] | None = None) -> str:
     notes = [n for n in (ws.load("reader").get("notes") or {}).values() if not n.get("deleted")]
     if not notes:
         return ""
-    notes.sort(key=lambda n: order.get(n.get("anchor"), 1e9))
+
+    def mark_key(note):
+        anchor = note.get("anchor")
+        block = blocks.get(anchor) or {}
+        page = _page_number(note.get("page"))
+        if page is None:
+            page = _page_number(block.get("page"))
+        return (page if page is not None else 10 ** 9,
+                order.get(anchor, 10 ** 9),
+                str(note.get("created") or ""),
+                str(note.get("id") or ""))
+
+    notes.sort(key=mark_key)
     kinds = {"highlight": "划线", "note": "笔记", "question": "问题"}  # i18n-ok
     groups: dict[str, list[str]] = {}
     shown: set[str] = set()
@@ -165,7 +282,15 @@ def _marks(ws: Workspace, colors: set[str] | None = None) -> str:
         if colors and color not in colors:
             continue
         b = blocks.get(n.get("anchor")) or {}
-        line = f"- [{n.get('anchor')}] {kinds.get(n.get('kind'), '笔记')}"  # i18n-ok
+        anchor = n.get("anchor")
+        page = _page_number(n.get("page")) or _page_number(b.get("page"))
+        if anchor and anchor not in (None, "head") and (anchor in blocks or not page):
+            location = f"[{anchor}]"
+        elif page is not None:
+            location = f"[第 {page} 页]"  # i18n-ok
+        else:
+            location = ""
+        line = ("- " + (location + " " if location else "") + kinds.get(n.get("kind"), "笔记"))  # i18n-ok
         if n.get("quote"):
             line += f"：「{n['quote']}」" + ("（英文原文）" if n.get("side") == "en" else "")  # i18n-ok 发给模型的上下文
         if n.get("body"):
@@ -183,8 +308,13 @@ def _marks(ws: Workspace, colors: set[str] | None = None) -> str:
                 parts.append(f"【{color}色】" if color != "无颜色" else "【没有颜色的笔记和问题】")  # i18n-ok
             parts.append(line)
             used += len(line)
-    return ("读者在译文上做的标记（按颜色分组，读者说“红的”“黄色那些”就是指这里；每处附所在段落译文，行内公式是 $TeX$）：\n"  # i18n-ok
-            + "\n".join(parts) + ("\n（标记太多，只列了一部分；Claude Code 可以 Read reader.json 看全部）" if used > MARKS_BUDGET else ""))  # i18n-ok
+    intro = (
+        "读者在译文上做的标记（按颜色分组，读者说“红的”“黄色那些”就是指这里；每处附所在段落译文，行内公式是 $TeX$）：\n"
+        if blocks else
+        "读者在论文上做的标记（按颜色分组，读者说“红的”“黄色那些”就是指这里）：\n"
+    )  # i18n-ok
+    return (intro + "\n".join(parts)
+            + ("\n（标记太多，只列了一部分；Claude Code 可以 Read reader.json 看全部）" if used > MARKS_BUDGET else ""))  # i18n-ok
 
 
 MARK_WORDS = re.compile(r"标[红黄绿蓝记了过的出注]|划线|划过|划的|画线|高亮|涂|颜色|[红黄绿蓝][色的]|笔记|批注|标记|我的问题|highlight", re.I)  # i18n-ok
@@ -211,16 +341,31 @@ def _marks_summary(ws: Workspace) -> str:
 
 def prompt(ws: Workspace, messages: list[dict], anchor: str | None, quote: str, engine: str, refs: list[dict] | None = None,
            answer_style: str = answer_styles.DEFAULT, context_scope: str = "paper", evidence: str | None = None,
-           custom_prompt: str = "", followup: bool = False) -> str:
+           custom_prompt: str = "", followup: bool = False, page: int | None = None, seen_pages=None) -> str:
     answer_style = answer_styles.parse(answer_style)
     history = messages[-HISTORY:]
     convo = "\n\n".join(("读者" if m["role"] == "user" else "你") + "：" + m["content"] for m in history[:-1])  # i18n-ok
     ask = history[-1]["content"] if history else ""
+    paper = ws.load("paper") or {}
+    blocks = paper.get("blocks") or []
+    pdf_only = not blocks
     if followup:
         parts = []
-        focus = _turn_context(ws, anchor, quote, refs)
+        focus = _turn_context(ws, anchor, quote, refs, page)
         if focus:
             parts.append("本轮补充的引用上下文：\n" + focus)  # i18n-ok
+        if pdf_only:
+            if seen_pages is None and engine in engines.CLI_ENGINES:
+                pdf_pages = paper_text.load_pages(ws)
+                if pdf_pages:
+                    first_n, last_n = min(item.n for item in pdf_pages), max(item.n for item in pdf_pages)
+                    files = (f"extract/page-{first_n:03d}.txt" if first_n == last_n
+                             else f"extract/page-{first_n:03d}.txt … extract/page-{last_n:03d}.txt")
+                    parts.append(f"（提示：本文全文按页存放在当前工作目录的 {files}，需要核对其他页时直接 Read 对应单页或 Grep extract/page-*.txt；不要读取 *.chars.json。）")  # i18n-ok
+            fresh = pdf_context.followup_plan(ws, ask, page, _ref_pages(refs), seen_pages,
+                                              PAPER_BUDGET, FOLLOWUP_BUDGET).get("text") or ""
+            if fresh:
+                parts.append(fresh)
         want, colors = wants_marks(ask)
         if want:
             marks = _marks(ws, colors)
@@ -228,27 +373,49 @@ def prompt(ws: Workspace, messages: list[dict], anchor: str | None, quote: str, 
                 parts.append(marks)
         parts.append(f"读者现在问：{ask}")  # i18n-ok
         return "\n\n".join(parts)
-    tool = ("需要看全文时，用 Read 工具读当前目录的 paper.json（blocks 里是译文和原文）；读者的全部标记在 reader.json 的 notes 里。\n"  # i18n-ok
-            if engine == "claude" else "")
-    if engine == "opencode":
-        tool = ("优先直接依据下面已提供的论文正文回答；只有当正文出现“节选省略”且确实需要核对具体公式、表格或细节时，"
-                "才用 Grep 在 paper.json 中精准检索相关片段。不要整本 Read paper.json，不要使用 shell、bash 或任何命令，不要写文件。\n")  # i18n-ok
-    elif engine in engines.CLI_ENGINES and engine != "claude":
-        tool = "需要看全文或节选中省略的内容时，可以只读当前目录的 paper.json（blocks 里是译文和原文）；读者的全部标记在 reader.json 的 notes 里。\n"  # i18n-ok
+    tool = ""
+    if pdf_only:
+        if engine in engines.CLI_ENGINES:
+            pdf_pages = paper_text.load_pages(ws)
+            first_n = min((item.n for item in pdf_pages), default=1)
+            last_n = max((item.n for item in pdf_pages), default=_page_number(paper.get("meta", {}).get("page_count")) or 1)
+            files = (f"extract/page-{first_n:03d}.txt" if first_n == last_n
+                     else f"extract/page-{first_n:03d}.txt … extract/page-{last_n:03d}.txt")
+            if engine == "opencode":
+                tool = (f"优先直接依据下面已提供的论文正文和大纲回答；需要核对公式、表格或章节细节时，先用大纲定位页码，"
+                        f"再用 Read 读取当前目录的 {files} 对应的单页文件，或用 Grep 在 extract/page-*.txt 中精准检索；不要整本读取所有页面。"
+                        "不要读取 extract 下的 *.chars.json；不要使用 shell、bash 或任何命令，不要写文件或修改文件。\n")  # i18n-ok
+            elif engine == "claude":
+                tool = (f"需要看原文细节时，先依据下面提供的大纲定位页码，再用 Read 工具读取当前目录的 {files}"
+                        "（每页一个文件，路径格式 extract/page-NNN.txt）或按页用 Grep 精准检索；不要整本读取所有页面。"
+                        "不要读取 extract 下的 *.chars.json；不要使用 shell、bash 或任何命令，不要写文件或修改文件。\n")  # i18n-ok
+            else:
+                tool = (f"需要看全文或节选中省略的内容时，先用大纲定位页码，再用 Read 读取当前目录的 {files}"
+                        "（每页一个文件，路径格式 extract/page-NNN.txt），或用 Grep 精准检索；不要读取 extract 下的 *.chars.json，"
+                        "不要使用 shell、bash 或任何命令，不要写文件或修改文件。\n")  # i18n-ok
+    else:
+        tool = ("需要看全文时，用 Read 工具读当前目录的 paper.json（blocks 里是译文和原文）；读者的全部标记在 reader.json 的 notes 里。\n"  # i18n-ok
+                if engine == "claude" else "")
+        if engine == "opencode":
+            tool = ("优先直接依据下面已提供的论文正文回答；只有当正文出现“节选省略”且确实需要核对具体公式、表格或细节时，"
+                    "才用 Grep 在 paper.json 中精准检索相关片段。不要整本 Read paper.json，不要使用 shell、bash 或任何命令，不要写文件。\n")  # i18n-ok
+        elif engine in engines.CLI_ENGINES and engine != "claude":
+            tool = "需要看全文或节选中省略的内容时，可以只读当前目录的 paper.json（blocks 里是译文和原文）；读者的全部标记在 reader.json 的 notes 里。\n"  # i18n-ok
     if custom_prompt:
         style = "本次按读者设定的回答要求作答：\n" + custom_prompt + "\n\n"  # i18n-ok
     else:
-        meta = ws.load("paper").get("meta") if answer_style == answer_styles.DEFAULT else None
+        meta = paper.get("meta") if answer_style == answer_styles.DEFAULT else None
         style = answer_styles.builtin_prompt(answer_style, meta)
     if evidence is not None:
-        focus = _context(ws, anchor, quote, refs) if anchor or refs else ""
+        focus = _context(ws, anchor, quote, refs, page) if (anchor or refs or quote) else ""
         return "\n\n".join(filter(None, (style, evidence, focus, convo, ask)))
     if context_scope not in ("paper", "selection"):
         raise ValueError("Invalid paper context scope")
     want, colors = wants_marks(ask)
     marks = _marks(ws, colors) if want else _marks_summary(ws)
-    focused = context_scope == "selection" and (anchor or refs)
-    whole = "本轮参考引用段落及相邻内容。其余正文未附入。只依据已提供或已核对的材料回答。" if focused else _paper_context(ws)  # i18n-ok
+    focused = context_scope == "selection" and (anchor or refs or quote)
+    whole = ("本轮参考引用段落及相邻内容。其余正文未附入。只依据已提供或已核对的材料回答。" if focused
+             else _paper_context(ws, query=ask, current_page=page, ref_pages=_ref_pages(refs)))  # i18n-ok
     return ("你在陪读者读一篇学术论文，回答他边读边冒出来的问题。\n" + style  # i18n-ok
             + "区分“论文里写了什么”和“你的补充解释”，论文里没有的内容不要说成是论文说的。"  # i18n-ok
             "当前段落和选中文字只是提问的重点，不限制可参考的论文范围；跨章节问题应结合已提供的正文，依据不足时明确说明。"  # i18n-ok
@@ -258,7 +425,7 @@ def prompt(ws: Workspace, messages: list[dict], anchor: str | None, quote: str, 
             "保留完整的上下标、括号和单位。提到本文有编号的图、表、公式、章节、附录、算法、代码清单时写成链接，和论文正文一样：[表 3](#tab:3)、[图 2](#fig:2)、式 [(5)](#eq:5)、第 [2.1](#sec:2.1) 节、[附录 C](#sec:C)、[算法 1](#alg:1)、[代码清单 3](#lst:3)；"  # i18n-ok
             "引用文献也和正文一样：编号式写 [13]，作者-年份式写 [Jimenez 等人（2024）](#cite:Jimenez-2024)，键照论文正文里的写。"  # i18n-ok
             "其他位置说“第 4 页那段”，不要写 [p4-5] 这类内部编号。只输出回答本身，不要客套，不要重复问题。\n" + tool + "\n"  # i18n-ok
-            + _context(ws, anchor, quote, refs)
+            + _context(ws, anchor, quote, refs, page)
             + ("\n\n" + whole if whole else "")
             + ("\n\n" + marks if marks else "")
             + (f"\n\n之前的对话：\n{convo}" if convo else "")  # i18n-ok

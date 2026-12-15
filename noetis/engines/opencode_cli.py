@@ -176,21 +176,61 @@ def write_agent_config(work: Path) -> None:
     target.write_text(content, encoding="utf-8")
 
 
+def _copy_if_changed(src: Path, dst: Path) -> None:
+    try:
+        s_stat = src.stat()
+        if dst.is_file():
+            d_stat = dst.stat()
+            if d_stat.st_size == s_stat.st_size and d_stat.st_mtime_ns == s_stat.st_mtime_ns:
+                return
+    except OSError:
+        pass
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+
+
 def _sync_chat_files(source: Path, work: Path) -> None:
+    """同步 chat 可读文件；extract 只传 page-*.txt，绝不把 chars.json 带进工作目录。"""
     for name in ("paper.json", "reader.json"):
         src = source / name
-        if not src.is_file():
-            continue
-        dst = work / name
+        if src.is_file():
+            _copy_if_changed(src, work / name)
+    source_extract = source / "extract"
+    target_extract = work / "extract"
+    expected: dict[str, Path] = {}
+    try:
+        if source_extract.is_dir():
+            for path in source_extract.glob("page-*.txt"):
+                if path.is_file() and not path.is_symlink():
+                    expected[path.name] = path
+    except OSError:
+        expected = {}
+    # 清掉目标 extract 里不再对应源页的文件、*.chars.json 以及其他误放的东西。
+    if target_extract.is_symlink() or (target_extract.exists() and not target_extract.is_dir()):
         try:
-            s_stat = src.stat()
-            if dst.is_file():
-                d_stat = dst.stat()
-                if d_stat.st_size == s_stat.st_size and d_stat.st_mtime_ns == s_stat.st_mtime_ns:
-                    continue
+            target_extract.unlink()
         except OSError:
             pass
-        shutil.copy2(src, dst)
+    if target_extract.is_dir():
+        try:
+            entries = list(target_extract.iterdir())
+        except OSError:
+            entries = []
+        for entry in entries:
+            if entry.name in expected and entry.is_file() and not entry.is_symlink():
+                continue
+            try:
+                if entry.is_dir() and not entry.is_symlink():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
+            except OSError:
+                pass
+    for name, src in sorted(expected.items()):
+        try:
+            _copy_if_changed(src, target_extract / name)
+        except OSError:
+            continue
 
 
 def environment(chat=False):
