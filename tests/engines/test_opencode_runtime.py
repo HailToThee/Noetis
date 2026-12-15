@@ -106,6 +106,7 @@ class OpenCodeRuntimeTest(unittest.TestCase):
             return Mock(poll=Mock(return_value=0))
 
         with patch.object(opencode_cli, "path", return_value="opencode"), \
+             patch.object(opencode_cli, "supports_archived", return_value=False), \
              patch.object(opencode_cli.subprocess, "Popen", side_effect=start), \
              patch.object(engines, "_communicate", return_value='{"type":"text","part":{"text":"translated"}}') as communicate:
             self.assertEqual(opencode_cli.run({}, "task", Path.cwd(), []), "translated")
@@ -298,3 +299,35 @@ class OpenCodeRuntimeTest(unittest.TestCase):
         self.assertEqual(pieces, ["回答"])
         self.assertEqual(meter.snapshot()["context_window"], 1000000)
         opencode_cli.model_context_windows.cache_clear()
+
+    def test_build_args_includes_archived_when_supported(self):
+        with patch.object(opencode_cli, "supports_archived", return_value=True), \
+             patch.object(opencode_cli, "supports_session", return_value=True):
+            args = opencode_cli.build_args("opencode", {"_chat": True, "_session": "ses_abc", "_title": "Noetis · Paper"}, [])
+        self.assertEqual(
+            args,
+            ["opencode", "run", "--format", "json", "--title", "Noetis · Paper", "--archived",
+             "--agent", "noetis-chat", "--session", "ses_abc"],
+        )
+
+    def test_stream_falls_back_without_archived_if_cli_rejects_flag(self):
+        import io
+        seen_args = []
+
+        def fake_popen(args, **kwargs):
+            seen_args.append(list(args))
+            if "--archived" in args:
+                out = [json.dumps({"type": "error", "error": {"message": "unknown flag: --archived"}}) + "\n"]
+            else:
+                out = [json.dumps({"type": "text", "part": {"id": "p1", "text": "兼容旧版回答"}}) + "\n"]
+            return Mock(stdin=io.StringIO(), stdout=iter(out), stderr=io.StringIO(""),
+                        poll=Mock(return_value=0), wait=Mock(return_value=0))
+
+        with patch.object(opencode_cli, "path", return_value="opencode"), \
+             patch.object(opencode_cli, "supports_archived", return_value=True), \
+             patch.object(opencode_cli.subprocess, "Popen", side_effect=fake_popen):
+            pieces = list(opencode_cli.stream({"_chat": True}, "问题", Path.cwd(), []))
+        self.assertEqual(pieces, ["兼容旧版回答"])
+        self.assertEqual(len(seen_args), 2)
+        self.assertIn("--archived", seen_args[0])
+        self.assertNotIn("--archived", seen_args[1])

@@ -39,13 +39,22 @@ _PROTOCOL_RETRY = (
 
 
 @lru_cache(maxsize=8)
-def supports_session(exe: str) -> bool:
+def _run_help(exe: str) -> str:
     try:
-        help_text = subprocess.run([exe, "run", "--help"], capture_output=True, text=True,
-                                   timeout=15, encoding="utf-8", errors="replace").stdout
-        return "--session" in help_text
+        return subprocess.run([exe, "run", "--help"], capture_output=True, text=True,
+                              timeout=15, encoding="utf-8", errors="replace").stdout
     except (OSError, subprocess.SubprocessError):
-        return False
+        return ""
+
+
+@lru_cache(maxsize=8)
+def supports_session(exe: str) -> bool:
+    return "--session" in _run_help(exe)
+
+
+@lru_cache(maxsize=8)
+def supports_archived(exe: str) -> bool:
+    return "--archived" in _run_help(exe)
 
 
 @lru_cache(maxsize=4)
@@ -132,6 +141,8 @@ def build_args(exe, c, images):
     # with its small_model (often a separate paid model) for each fresh session.
     title = c.get("_title") or ("Noetis chat" if c.get("_chat") else "Noetis translation")
     args = [exe, "run", "--format", "json", "--title", title]
+    if not c.get("_no_archived") and supports_archived(exe):
+        args += ["--archived"]
     if not c.get("_no_agent"):
         agent = "noetis-chat" if c.get("_chat") else "noetis-translate"
         args += ["--agent", agent]
@@ -457,6 +468,9 @@ def stream(c, prompt, cwd, images, cancel=None, meter=None):
                 sink.append(c["_session"])
             retry_prompt = c.get("_fresh_prompt") or prompt
             text, error, used, raw, emitted_any = yield from attempt(retry_prompt)
+        if not emitted_any and error and "--archived" in error and not c.get("_no_archived"):
+            c["_no_archived"] = True
+            text, error, used, raw, emitted_any = yield from attempt(retry_prompt)
         if not emitted_any and error and "Agent not found" in error and not c.get("_no_agent"):
             c["_no_agent"] = True
             text, error, used, raw, emitted_any = yield from attempt(retry_prompt)
@@ -504,6 +518,9 @@ def run(c, prompt, cwd, images, cancel=None, meter=None):
             if isinstance(sink, list):
                 sink.append(c["_session"])
             retry_prompt = c.get("_fresh_prompt") or prompt
+            text, error, used, raw = _once(exe, c, retry_prompt, source, images, cancel, Path(work))
+        if error and "--archived" in error and not c.get("_no_archived"):
+            c["_no_archived"] = True
             text, error, used, raw = _once(exe, c, retry_prompt, source, images, cancel, Path(work))
         if error and "Agent not found" in error and not c.get("_no_agent"):
             c["_no_agent"] = True
