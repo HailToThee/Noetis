@@ -122,7 +122,8 @@ def handle(self, ws, body: dict):
                 included = chat.context_pages(ws, text, user.get("page"), chat._ref_pages(refs),
                                               followup=followup, seen_pages=seen_pages,
                                               context_scope=body.get("context_scope", "paper"),
-                                              has_focus=bool(user["anchor"] or refs or user["quote"]))
+                                              has_focus=bool(user["anchor"] or refs or user["quote"]),
+                                              engine=ecfg["engine"])
                 if included:
                     user["context_pages"] = included
             sink: list[str] = []

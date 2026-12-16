@@ -153,31 +153,31 @@ def _context(ws: Workspace, anchor: str | None, quote: str, refs: list[dict] | N
 
 
 def _turn_context(ws: Workspace, anchor: str | None, quote: str, refs: list[dict] | None = None, page: int | None = None) -> str:
-    """Only the material added by this turn: heading, anchor paragraph and new quotes."""
+    """Only the material explicitly added by this turn: active anchor paragraph or user quotes."""
     paper = ws.load("paper")
     meta = paper.get("meta", {})
     blocks = paper.get("blocks", []) or []
     lines = []
-    title = (meta.get("title_zh") or "") + (meta.get("title_en") or "")
-    if title:
-        lines.append(f"论文：《{title}》")  # i18n-ok
     if not blocks:
+        if not quote and not refs:
+            return ""
         pages = paper_text.load_pages(ws)
-        selected = bool(anchor or refs or quote)
-        if page is not None and not selected:
-            lines.append(f"读者当前正在看第 {_page_number(page)} 页。")  # i18n-ok
         if quote:
             found_page, nearby = paper_text.quote_context(pages, quote, page)
             lines.append(f"读者选中的原话：「{quote}」")  # i18n-ok
             if nearby:
                 lines.append(f"选中位置附近的原文（第 {found_page} 页）：\n{nearby[:1800]}")  # i18n-ok
-        elif anchor and anchor != "head" and page is not None:
-            lines.append(f"读者当前正在看第 {_page_number(page)} 页。")  # i18n-ok
         extra_parts = _pdf_ref_context(pages, refs, anchor, quote, page)
         if extra_parts:
             lines.append("读者补充引用了这几处：\n" + "\n".join(extra_parts))  # i18n-ok
         return "\n\n".join(lines)
     idx = next((i for i, b in enumerate(blocks) if b.get("id") == anchor), None)
+    extra = [r for r in (refs or []) if r.get("anchor") != anchor or (r.get("quote") or "") != quote]
+    if idx is None and not quote and not extra:
+        return ""
+    title = (meta.get("title_zh") or "") + (meta.get("title_en") or "")
+    if title:
+        lines.append(f"论文：《{title}》")  # i18n-ok
     if idx is not None:
         heading = next((b for b in reversed(blocks[:idx + 1]) if b.get("type") == "heading"), None)
         if heading:
@@ -189,7 +189,6 @@ def _turn_context(ws: Workspace, anchor: str | None, quote: str, refs: list[dict
             lines.append("译文：" + translation)  # i18n-ok
     if quote:
         lines.append(f"读者选中的原话：「{quote}」")  # i18n-ok
-    extra = [r for r in (refs or []) if r.get("anchor") != anchor or (r.get("quote") or "") != quote]
     if extra:
         by_id = {b.get("id"): b for b in blocks}
         parts = []
@@ -203,12 +202,14 @@ def _turn_context(ws: Workspace, anchor: str | None, quote: str, refs: list[dict
 
 def context_pages(ws: Workspace, query: str = "", current_page=None, ref_pages=None, *,
                   followup: bool = False, seen_pages=None,
-                  context_scope: str = "paper", has_focus: bool = False) -> list[int]:
+                  context_scope: str = "paper", has_focus: bool = False, engine: str = "") -> list[int]:
     """本次提示词实际附入的 PDF 完整页码，供会话追问去重。"""
     paper = ws.load("paper") or {}
     if paper.get("blocks"):
         return []
     if not followup and context_scope == "selection" and has_focus:
+        return []
+    if followup and engine in engines.CLI_ENGINES:
         return []
     plan = (pdf_context.followup_plan(ws, query, current_page, ref_pages, seen_pages, PAPER_BUDGET, FOLLOWUP_BUDGET)
             if followup else pdf_context.paper_plan(ws, query, current_page, ref_pages, PAPER_BUDGET))
@@ -355,17 +356,19 @@ def prompt(ws: Workspace, messages: list[dict], anchor: str | None, quote: str, 
         if focus:
             parts.append("本轮补充的引用上下文：\n" + focus)  # i18n-ok
         if pdf_only:
-            if seen_pages is None and engine in engines.CLI_ENGINES:
-                pdf_pages = paper_text.load_pages(ws)
-                if pdf_pages:
-                    first_n, last_n = min(item.n for item in pdf_pages), max(item.n for item in pdf_pages)
-                    files = (f"extract/page-{first_n:03d}.txt" if first_n == last_n
-                             else f"extract/page-{first_n:03d}.txt … extract/page-{last_n:03d}.txt")
-                    parts.append(f"（提示：本文全文按页存放在当前工作目录的 {files}，需要核对其他页时直接 Read 对应单页或 Grep extract/page-*.txt；不要读取 *.chars.json。）")  # i18n-ok
-            fresh = pdf_context.followup_plan(ws, ask, page, _ref_pages(refs), seen_pages,
-                                              PAPER_BUDGET, FOLLOWUP_BUDGET).get("text") or ""
-            if fresh:
-                parts.append(fresh)
+            if engine in engines.CLI_ENGINES:
+                if seen_pages is None:
+                    pdf_pages = paper_text.load_pages(ws)
+                    if pdf_pages:
+                        first_n, last_n = min(item.n for item in pdf_pages), max(item.n for item in pdf_pages)
+                        files = (f"extract/page-{first_n:03d}.txt" if first_n == last_n
+                                 else f"extract/page-{first_n:03d}.txt … extract/page-{last_n:03d}.txt")
+                        parts.append(f"（提示：本文全文按页存放在当前工作目录的 {files}，需要核对其他页时直接 Read 对应单页或 Grep extract/page-*.txt；不要读取 *.chars.json。）")  # i18n-ok
+            else:
+                fresh = pdf_context.followup_plan(ws, ask, page, _ref_pages(refs), seen_pages,
+                                                  PAPER_BUDGET, FOLLOWUP_BUDGET).get("text") or ""
+                if fresh:
+                    parts.append(fresh)
         want, colors = wants_marks(ask)
         if want:
             marks = _marks(ws, colors)

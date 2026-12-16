@@ -437,10 +437,11 @@ def _label_pages(pages: list[Page], kind: str, number: int) -> list[int]:
     return list(dict.fromkeys(caption_pages + mention_pages))
 
 
-def relevant_pages(pages, query: str = "", current_page=None, ref_pages=None) -> list[int]:
+def relevant_pages(pages, query: str = "", current_page=None, ref_pages=None, *, explicit_only: bool = False) -> list[int]:
     """按查询里提到的页码、章节、图表公式、引用页、当前页和关键词给页面排序。
 
     返回的页面按优先级排列且不重复；结构化命中优先，关键词只做轻量补充。
+    explicit_only=True 时只保留显式提到的页码/章节/图表公式和引用页，不做当前页与关键词猜测。
     """
     pages = _coerce_pages(pages)
     if not pages:
@@ -535,6 +536,8 @@ def relevant_pages(pages, query: str = "", current_page=None, ref_pages=None) ->
     # 4) 引用页与读者当前页（保留传入顺序）
     for value in ref_pages or []:
         add(value)
+    if explicit_only:
+        return ordered
     add(current_page)
 
     # 5) 轻量关键词匹配：只补几页，按命中次数取前几页

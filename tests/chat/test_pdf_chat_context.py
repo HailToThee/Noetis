@@ -124,8 +124,9 @@ class PdfTextHelpersTest(unittest.TestCase):
         self.assertIn("Paragraph after the quote.", turn)
         no_selection = chat._context(ws, None, "", None, page=2)
         self.assertIn("读者当前正在看第 2 页", no_selection)
+        # 追问时如果没有主动划词引用，不重复注入“正在看第 X 页”以免干扰对话指代。
         no_selection_turn = chat._turn_context(ws, None, "", None, page=3)
-        self.assertIn("读者当前正在看第 3 页", no_selection_turn)
+        self.assertEqual(no_selection_turn, "")
         refs = [{"anchor": "head", "quote": "Another page.", "page": 3}]
         ref_ctx = chat._context(ws, "head", "unique quoted sentence", refs, page=2)
         self.assertIn("Another page.", ref_ctx)
@@ -200,11 +201,11 @@ class PdfPaperContextTest(unittest.TestCase):
                 self.assertIn("不要写文件", prompt)
                 self.assertNotIn("paper.json", prompt)
 
-    def test_followup_adds_only_new_pages_without_redumping(self):
+    def test_followup_does_not_auto_inject_pages_for_opencode_and_keeps_explicit_only_for_api(self):
         pages = {
             1: "1. Introduction\nintro-unique " + "intro filler " * 520,
             2: "2. Method\nmethod-unique " + "method filler " * 520,
-            3: "3. Results\nresults-other " + "results filler " * 520,
+            3: "3. Results\nresults-other Execution-TTT " + "results filler " * 520,
             4: "3.1. Specific Result\nhit-unique " + "hit filler " * 520,
             5: "4. Conclusion\nconclusion-unique " + "conclusion filler " * 520,
         }
@@ -212,18 +213,23 @@ class PdfPaperContextTest(unittest.TestCase):
         first = chat.prompt(ws, [{"role": "user", "content": "1. Introduction"}], None, "", "opencode", page=1)
         self.assertIn("intro-unique", first)
         seen = chat.context_pages(ws, "1. Introduction", 1, [])
-        follow = chat.prompt(ws, [{"role": "user", "content": "3.1"}], None, "", "opencode",
-                             followup=True, page=1, seen_pages=seen)
-        self.assertIn("hit-unique", follow)
-        self.assertNotIn("intro-unique", follow)
-        self.assertNotIn("当前已导入的正文", follow)
-        self.assertLess(len(follow), len(first))
-        # 已附过的页面不再塞正文
-        again = chat.prompt(ws, [{"role": "user", "content": "3.1"}], None, "", "opencode",
+        # OpenCode 追问不自动塞整页正文，避免劫持上文指代与膨胀 token；只发干净问题。
+        follow_oc = chat.prompt(ws, [{"role": "user", "content": "Execution-TTT如何读取它"}], None, "", "opencode",
+                                followup=True, page=3, seen_pages=seen)
+        self.assertEqual(follow_oc, "读者现在问：Execution-TTT如何读取它")
+        self.assertEqual(chat.context_pages(ws, "Execution-TTT如何读取它", 3, [], followup=True, seen_pages=seen, engine="opencode"), [])
+        # 无工具调用的 HTTP API 模型追问时：仅显式点名新章节才补页，关键词/当前页不乱塞。
+        follow_api_kw = chat.prompt(ws, [{"role": "user", "content": "Execution-TTT如何读取它"}], None, "", "openai",
+                                    followup=True, page=3, seen_pages=seen)
+        self.assertNotIn("results-other", follow_api_kw)
+        follow_api_sec = chat.prompt(ws, [{"role": "user", "content": "3.1"}], None, "", "openai",
+                                     followup=True, page=1, seen_pages=seen)
+        self.assertIn("hit-unique", follow_api_sec)
+        self.assertNotIn("intro-unique", follow_api_sec)
+        again = chat.prompt(ws, [{"role": "user", "content": "3.1"}], None, "", "openai",
                             followup=True, page=1, seen_pages={1, 2, 3, 4, 5})
         self.assertNotIn("hit-unique", again)
-        self.assertNotIn("当前已导入的正文", again)
-        self.assertLess(len(again), 500)
+        self.assertLess(len(again), 200)
 
 
 class PdfChatHandlerTest(unittest.TestCase):

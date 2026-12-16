@@ -200,7 +200,7 @@ def paper_plan(ws, query: str = "", current_page=None, ref_pages=None, budget: i
 
 
 def followup_plan(ws, query: str = "", current_page=None, ref_pages=None, seen_pages=None,
-                  paper_budget: int = 30000, followup_budget: int = 12000) -> dict:
+                  paper_budget: int = 30000, followup_budget: int = 12000, *, explicit_only: bool = True) -> dict:
     pages = paper_text.load_pages(ws)
     if not pages:
         return {"text": "", "pages": []}
@@ -208,10 +208,11 @@ def followup_plan(ws, query: str = "", current_page=None, ref_pages=None, seen_p
         # 短文第一次提问已附全部页面，追问不再重复。
         return {"text": "", "pages": []}
     if seen_pages is None:
-        hits = paper_text.relevant_pages(pages, query, None, None)
+        hits = paper_text.relevant_pages(pages, query, None, None, explicit_only=explicit_only)
     else:
         seen = {n for n in (_page_number(value) for value in seen_pages) if n is not None}
-        hits = [n for n in paper_text.relevant_pages(pages, query, current_page, ref_pages) if n not in seen]
+        hits = [n for n in paper_text.relevant_pages(pages, query, current_page, ref_pages, explicit_only=explicit_only)
+                if n not in seen]
     page_by_n = {page.n: page for page in pages}
     order: list[int] = []
     chunks: list[str] = []
