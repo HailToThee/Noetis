@@ -78,7 +78,7 @@
   panel.querySelector("[data-next]").onclick = () => move(1);
   panel.querySelector("[data-close]").onclick = close;
   document.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f" && !document.querySelector(".dialog-backdrop.open")) { e.preventDefault(); open(); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f" && !document.querySelector(".dialog-backdrop.open") && !document.body.classList?.contains("view-original")) { e.preventDefault(); open(); }
     else if (!panel.hidden && (e.key === "Escape" || (e.key === "Enter" && panel.contains(e.target)))) {
       e.preventDefault(); e.stopImmediatePropagation();
       if (e.key === "Escape") close(); else move(e.shiftKey ? -1 : 1);

@@ -46,3 +46,20 @@ test("closing search handles a removed focus target", () => {
   assert.equal(r.panel.hidden, true);
   assert.equal(r.focused(), null);
 });
+
+test("Ctrl+F does not open legacy find panel when PDF view-original mode is active", () => {
+  let keydown;
+  const panel = { hidden: true, querySelector: () => ({}), contains: () => false };
+  const PR = { el: () => panel, t: s => s, $$: () => [], on() {} };
+  const document = {
+    body: { append() {}, classList: { contains: cls => cls === "view-original" } },
+    activeElement: null,
+    querySelector: () => null,
+    addEventListener(type, fn) { if (type === "keydown") keydown = fn; },
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../../noetis/web/js/reader/find.js"), "utf8"), { window: { PR }, document });
+  const event = { key: "f", ctrlKey: true, target: document.body, preventDefault() { this.prevented = true; }, stopImmediatePropagation() {} };
+  keydown(event);
+  assert.equal(panel.hidden, true);
+  assert.equal(event.prevented, undefined);
+});

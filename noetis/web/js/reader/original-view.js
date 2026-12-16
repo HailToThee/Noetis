@@ -12,8 +12,9 @@
   const SCROLL_DEBOUNCE = 70;
   let pdfjs, pdf, source, entries = [], scale = 1, preview = 0, previewTimer = 0;
   let current = 1, observer, fitMode = "", layoutTimer = 0;
-  let searchQuery = "", searchMatches = [], searchIndex = 0;
+  let searchQuery = "", searchMatches = [], searchIndex = 0, searchSeq = 0, focusSeq = 0;
   const pageMatches = new Map();
+  const pageTextCache = new Map();
   let canHighlight = typeof CSS !== "undefined" && !!CSS.highlights && typeof Highlight !== "undefined";
   let highlightAll = null, highlightCurrent = null;
   if (canHighlight) {
@@ -715,23 +716,35 @@
     } catch (_) { return null; }
   }
 
-  function rebuildMatches() {
-    const old = searchMatches[searchIndex];
-    const out = [];
-    for (const entry of entries) out.push(...(pageMatches.get(entry.number) || []));
-    searchMatches = out;
-    if (!out.length) { searchIndex = 0; return; }
-    const found = old ? out.findIndex((m) => m.page === old.page && m.startIndex === old.startIndex && m.startOffset === old.startOffset) : -1;
-    if (found >= 0) searchIndex = found;
-    else searchIndex = clamp(searchIndex, 0, out.length - 1);
+  function countMatches(hay, needle) {
+    if (!hay || !needle) return 0;
+    let count = 0, from = 0;
+    const step = Math.max(1, needle.length);
+    while (from <= hay.length - needle.length) {
+      const at = hay.indexOf(needle, from);
+      if (at < 0) break;
+      count += 1;
+      from = at + step;
+    }
+    return count;
+  }
+
+  function activeDomMatchFor(entry) {
+    const active = searchMatches[searchIndex];
+    if (!active || active.page !== entry.number) return -1;
+    const list = pageMatches.get(entry.number) || [];
+    if (!list.length) return -1;
+    return clamp(active.pageIndex, 0, list.length - 1);
   }
 
   function paintClassHighlights() {
-    const active = searchMatches[searchIndex];
     for (const entry of entries) {
       for (const span of entry.node.querySelectorAll(".pdf-text-layer span")) span.classList.remove("search-hit", "search-current");
-      for (const match of pageMatches.get(entry.number) || []) {
-        const cls = match === active ? "search-current" : "search-hit";
+      const list = pageMatches.get(entry.number) || [];
+      const activeIdx = activeDomMatchFor(entry);
+      for (let m = 0; m < list.length; m += 1) {
+        const match = list[m];
+        const cls = m === activeIdx ? "search-current" : "search-hit";
         for (let i = match.startIndex; i <= match.endIndex; i += 1) {
           entry.textMap?.[i]?.span.classList.add(cls);
         }
@@ -743,12 +756,13 @@
     if (isSelecting) return;
     if (!canHighlight) return paintClassHighlights();
     highlightAll.clear(); highlightCurrent.clear();
-    const active = searchMatches[searchIndex];
     for (const entry of entries) {
-      for (const match of pageMatches.get(entry.number) || []) {
-        const range = rangeFor(entry, match);
+      const list = pageMatches.get(entry.number) || [];
+      const activeIdx = activeDomMatchFor(entry);
+      for (let m = 0; m < list.length; m += 1) {
+        const range = rangeFor(entry, list[m]);
         if (!range) continue;
-        if (match === active) highlightCurrent.add(range);
+        if (m === activeIdx) highlightCurrent.add(range);
         else highlightAll.add(range);
       }
     }
@@ -759,21 +773,58 @@
     buildIndex(entry);
     const needle = String(searchQuery || "").toLowerCase().replace(/\s+/g, "");
     pageMatches.set(entry.number, needle ? findMatches(entry, needle) : []);
-    rebuildMatches();
     paintHighlights();
-    label();
+  }
+
+  function nearestMatchIndex(matches, anchorPage) {
+    if (!matches.length) return 0;
+    const host = scroller();
+    const box = host?.getBoundingClientRect();
+    const anchorEntry = entries[anchorPage - 1];
+    if (box && anchorEntry?.canvas) {
+      const list = pageMatches.get(anchorPage) || [];
+      for (let i = 0; i < matches.length; i += 1) {
+        const m = matches[i];
+        if (m.page < anchorPage) continue;
+        if (m.page > anchorPage) return i;
+        const dom = list[clamp(m.pageIndex, 0, Math.max(0, list.length - 1))];
+        const range = dom ? rangeFor(anchorEntry, dom) : null;
+        if (!range) return i;
+        const rect = range.getBoundingClientRect();
+        if (rect.bottom >= box.top + 8) return i;
+      }
+    }
+    const idx = matches.findIndex((m) => m.page >= anchorPage);
+    return idx >= 0 ? idx : 0;
   }
 
   async function focusMatch() {
+    const seq = ++focusSeq;
     const match = searchMatches[searchIndex];
     if (!match) return;
-    await gotoPage(match.page);
     const entry = entries[match.page - 1];
     if (!entry) return;
-    await ensureRendered(entry);
-    if (!entry.canvas) return;
+    const readyOnPage = !!entry.canvas && entry.renderedScale === scale && !!entry.node.querySelector(".pdf-text-layer span");
+    if (!readyOnPage) {
+      await gotoPage(match.page);
+      if (seq !== focusSeq) return;
+      await ensureRendered(entry);
+      if (seq !== focusSeq) return;
+    } else if (current !== match.page) {
+      current = match.page;
+      label();
+      PR.emit("pdf-page", current);
+    }
+    if (!entry.canvas || seq !== focusSeq) return;
+    const needle = String(searchQuery || "").toLowerCase().replace(/\s+/g, "");
+    if (needle && (!entry.textMap || !pageMatches.has(entry.number))) {
+      buildIndex(entry);
+      pageMatches.set(entry.number, findMatches(entry, needle));
+    }
     paintHighlights();
-    const range = rangeFor(entry, match);
+    const list = pageMatches.get(entry.number) || [];
+    const dom = list[clamp(match.pageIndex, 0, Math.max(0, list.length - 1))];
+    const range = dom ? rangeFor(entry, dom) : null;
     const host = scroller();
     if (!range || !host) return;
     const rect = range.getBoundingClientRect(), box = host.getBoundingClientRect();
@@ -781,33 +832,45 @@
   }
 
   async function search(query) {
+    const seq = ++searchSeq;
     const text = String(query || "").trim();
     searchQuery = text;
     searchMatches = [];
     searchIndex = 0;
     pageMatches.clear();
-    if (!text || !pdf) { for (const entry of entries) applySearch(entry); paintHighlights(); label(); return; }
+    if (!text || !pdf) {
+      for (const entry of entries) if (entry.canvas) applySearch(entry);
+      paintHighlights();
+      label();
+      return;
+    }
     const needle = text.toLowerCase().replace(/\s+/g, "");
-    const candidates = [];
+    const anchorPage = current;
+    const found = [];
     for (let n = 1; n <= pdf.numPages; n++) {
-      const page = await pdf.getPage(n);
-      const content = await page.getTextContent();
-      const joined = content.items.map((item) => String(item.str || "")).join("").toLowerCase().replace(/\s+/g, "");
-      if (joined.includes(needle)) candidates.push(n);
+      let joined = pageTextCache.get(n);
+      if (joined === undefined) {
+        const page = await pdf.getPage(n);
+        if (seq !== searchSeq) return;
+        const content = await page.getTextContent();
+        if (seq !== searchSeq) return;
+        joined = content.items.map((item) => String(item.str || "")).join("").toLowerCase().replace(/\s+/g, "");
+        pageTextCache.set(n, joined);
+      }
+      const hits = countMatches(joined, needle);
+      for (let i = 0; i < hits; i += 1) found.push({ page: n, pageIndex: i });
     }
-    for (const n of candidates) {
-      const entry = entries[n - 1];
-      if (!entry) continue;
-      await gotoPage(n);
-      await ensureRendered(entry);
-      if (!entry.canvas) continue;
-      buildIndex(entry);
-      pageMatches.set(n, findMatches(entry, needle));
-    }
-    rebuildMatches();
+    if (seq !== searchSeq) return;
+    searchMatches = found;
     if (!searchMatches.length) { PR.toast(PR.t("没有找到")); paintHighlights(); label(); return; }
-    searchIndex = 0;
+    for (const entry of entries) {
+      if (!entry.canvas) continue;
+      if (!entry.textMap) buildIndex(entry);
+      pageMatches.set(entry.number, findMatches(entry, needle));
+    }
+    searchIndex = nearestMatchIndex(searchMatches, anchorPage);
     await focusMatch();
+    if (seq !== searchSeq) return;
     paintHighlights();
     label();
   }
@@ -877,14 +940,25 @@
     else if (action === "out") { fitMode = ""; updateScale(scale / 1.1); }
   });
   document.addEventListener("keydown", (event) => {
-    if (event.target.closest("[data-om='search']") && event.key === "Enter") {
+    const searchInput = event.target.closest("[data-om='search']");
+    if (searchInput && event.key === "Enter") {
       event.preventDefault();
-      search(event.target.value);
+      const val = searchInput.value.trim();
+      if (val && val === searchQuery && searchMatches.length) searchStep(event.shiftKey ? -1 : 1);
+      else search(val);
+    } else if (searchInput && event.key === "Escape") {
+      event.preventDefault();
+      if (searchInput.value) { searchInput.value = ""; search(""); }
+      searchInput.blur();
     }
     if (event.target.closest("[data-om='page-input']") && event.key === "Enter") {
       event.preventDefault();
       gotoPage(Number(event.target.value));
     }
+  });
+  document.addEventListener("input", (event) => {
+    const searchInput = event.target.closest("[data-om='search']");
+    if (searchInput && !searchInput.value.trim() && searchQuery) search("");
   });
   document.addEventListener("keydown", (event) => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f" && document.body.classList.contains("view-original")) {
@@ -948,6 +1022,7 @@
       || (typeof getSelection === "function" && !getSelection().isCollapsed)
       || !!PR.$("#pdfselbar")?.classList.contains("open"),
     search,
+    searchStep,
     currentPage: () => current,
     document: () => pdf,
     viewport: (page) => pdf?.getPage(page).then((p) => p.getViewport({ scale })),

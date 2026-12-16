@@ -402,6 +402,7 @@ body.pdf-sidebar-open #stage { width: calc(100% - 246px); margin-left: 246px; }
   #pdfInspector { width: min(360px, 92vw); box-shadow: var(--shadow); }
 }
 body.view-original #jobState { display: none !important; }
+body.view-original .find-panel { display: none !important; }
 #pageview, #notespanel { display: none !important; }
 .info-fields { display: flex; flex-direction: column; gap: 8px; padding: 12px; overflow: auto; }
 .info-field { display: flex; flex-direction: column; gap: 3px; font: 11px var(--ui); color: var(--ink-3); }
