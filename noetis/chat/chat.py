@@ -18,9 +18,10 @@ from collections.abc import Iterator
 from pathlib import Path
 from uuid import uuid4
 
-from . import answer_styles
+from . import answer_styles, documents
 from ..engines import engines, netcheck, openai_api, opencode_cli, usage
 from ..engines import chat_tools
+from ..engines.workspace_sync import ensure_chat_workdir
 from ..app.i18n import tr
 from ..app.log import log
 from ..translate.prompts import _block_text, _glossary_items
@@ -209,10 +210,9 @@ def context_pages(ws: Workspace, query: str = "", current_page=None, ref_pages=N
         return []
     if not followup and context_scope == "selection" and has_focus:
         return []
-    if followup and engine in engines.CLI_ENGINES:
+    if followup:
         return []
-    plan = (pdf_context.followup_plan(ws, query, current_page, ref_pages, seen_pages, PAPER_BUDGET, FOLLOWUP_BUDGET)
-            if followup else pdf_context.paper_plan(ws, query, current_page, ref_pages, PAPER_BUDGET))
+    plan = pdf_context.paper_plan(ws, query, current_page, ref_pages, PAPER_BUDGET)
     return plan.get("pages", [])
 
 
@@ -340,6 +340,170 @@ def _marks_summary(ws: Workspace) -> str:
     return "读者在论文上做过 " + str(len(notes)) + " 处标记（" + "、".join(f"{k} {v}" for k, v in counts.items()) + "），这次问题没提到，就没附上。"  # i18n-ok
 
 
+def _style_prompt(paper: dict, answer_style: str, custom_prompt: str = "") -> str:
+    if custom_prompt:
+        return "本次按读者设定的回答要求作答：\n" + custom_prompt + "\n\n"  # i18n-ok
+    meta = paper.get("meta") if answer_style == answer_styles.DEFAULT else None
+    return answer_styles.builtin_prompt(answer_style, meta)
+
+
+def _openai_system_text(ws: Workspace, answer_style: str, custom_prompt: str = "", evidence: str | None = None,
+                        context_scope: str = "paper", has_focus: bool = False) -> str:
+    """跨轮字节级稳定的 OpenAI system 前缀：角色、回答风格、公式/引用规则、论文背景与固定正文快照。"""
+    answer_style = answer_styles.parse(answer_style)
+    paper = ws.load("paper") or {}
+    style = _style_prompt(paper, answer_style, custom_prompt)
+    header = (
+        "你在陪读者读一篇学术论文，回答他边读边冒出来的问题。\n" + style  # i18n-ok
+        + "区分“论文里写了什么”和“你的补充解释”，论文里没有的内容不要说成是论文说的。"  # i18n-ok
+        "当前段落和选中文字只是提问的重点，不限制可参考的论文范围；跨章节问题应结合已提供的正文，依据不足时明确说明。"  # i18n-ok
+        "行内公式只用 $TeX$，行间公式只用 $$TeX$$。"  # i18n-ok
+        r"不要用 \(\) 或 \[\]，不要把公式放进反引号或代码块。"  # i18n-ok
+        "行间公式的 $$ 单独占一行。公式内部可以换行，但不要在公式中插入空行；多行推导使用 aligned 环境。"  # i18n-ok
+        "保留完整的上下标、括号和单位。提到本文有编号的图、表、公式、章节、附录、算法、代码清单时写成链接，和论文正文一样：[表 3](#tab:3)、[图 2](#fig:2)、式 [(5)](#eq:5)、第 [2.1](#sec:2.1) 节、[附录 C](#sec:C)、[算法 1](#alg:1)、[代码清单 3](#lst:3)；"  # i18n-ok
+        "引用文献也和正文一样：编号式写 [13]，作者-年份式写 [Jimenez 等人（2024）](#cite:Jimenez-2024)，键照论文正文里的写。"  # i18n-ok
+        "其他位置说“第 4 页那段”，不要写 [p4-5] 这类内部编号。只输出回答本身，不要客套，不要重复问题。"  # i18n-ok
+    )
+    parts = [header]
+    focus = _context(ws, None, "", None, None)
+    if focus:
+        parts.append(focus)
+    if context_scope == "selection" and has_focus:
+        parts.append("本轮参考引用段落及相邻内容。其余正文未附入。只依据已提供或已核对的材料回答。")  # i18n-ok
+    else:
+        whole = _paper_context(ws, query="", current_page=None, ref_pages=None)
+        if whole:
+            parts.append(whole)
+    if evidence:
+        parts.append(evidence)
+    return "\n\n".join(part for part in parts if part)
+
+
+def _message_images(ws: Workspace, message: dict | None) -> list[Path]:
+    if not isinstance(message, dict):
+        return []
+    names = message.get("images")
+    if not isinstance(names, list):
+        return []
+    paths = []
+    root = ws.root.resolve()
+    for name in names:
+        candidate = None
+        if isinstance(name, Path):
+            candidate = name
+        elif isinstance(name, str):
+            if Path(name).is_absolute():
+                candidate = Path(name)
+            elif name:
+                candidate = ws.root / name
+        if candidate is None:
+            continue
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            continue
+        if resolved.is_relative_to(root) and resolved.is_file() and resolved not in paths:
+            paths.append(resolved)
+    return paths
+
+
+def _pdf_seed_pages(ws: Workspace) -> list[int]:
+    paper = ws.load("paper") or {}
+    if paper.get("blocks"):
+        return []
+    return pdf_context.paper_plan(ws, query="", current_page=None, ref_pages=None, budget=PAPER_BUDGET).get("pages", [])
+
+
+def _openai_turn_plan(ws: Workspace, ask: str, seen_pages=None, *, incremental: bool = False) -> dict:
+    paper = ws.load("paper") or {}
+    if paper.get("blocks"):
+        return {"text": "", "pages": []}
+    base = set(_pdf_seed_pages(ws))
+    seen = ({n for n in (_page_number(value) for value in (seen_pages or [])) if n is not None}
+            if incremental else set())
+    return pdf_context.followup_plan(
+        ws, ask, None, None, base | seen, PAPER_BUDGET, FOLLOWUP_BUDGET, explicit_only=True,
+    )
+
+
+def openai_turn_pages(ws: Workspace, ask: str, seen_pages=None, *, incremental: bool = False) -> list[int]:
+    """OpenAI 当前轮仅对用户显式点名的章节/页码追加未附入的确定性增量页面。"""
+    return _openai_turn_plan(ws, ask, seen_pages, incremental=incremental).get("pages", [])
+
+
+def _openai_current_text(ws: Workspace, current: dict, ask: str, anchor: str | None, quote: str,
+                         refs: list[dict] | None, page: int | None, seen_pages=None, *,
+                         incremental: bool = False, extra_pages: bool = True) -> str:
+    parts = []
+    if anchor or quote or refs:
+        focus = _turn_context(ws, anchor, quote, refs, page)
+        if focus:
+            parts.append(focus)
+    doc_context = documents.context([current]) if current.get("documents") else ""
+    if doc_context:
+        parts.append(doc_context)
+    if ask and extra_pages:
+        plan = _openai_turn_plan(ws, ask, seen_pages, incremental=incremental)
+        if plan.get("text"):
+            parts.append(plan["text"])
+    want, colors = wants_marks(ask)
+    if want:
+        marks = _marks(ws, colors)
+        if marks:
+            parts.append(marks)
+    if not parts:
+        return ask
+    return "\n\n".join(parts + ([ask] if ask else []))
+
+
+def openai_messages(ws: Workspace, messages: list[dict], anchor: str | None = None, quote: str = "",
+                    engine: str = "openai", refs: list[dict] | None = None,
+                    answer_style: str = answer_styles.DEFAULT, context_scope: str = "paper",
+                    evidence: str | None = None, custom_prompt: str = "", followup: bool = False,
+                    page: int | None = None, seen_pages=None, *, incremental: bool = False) -> list[dict]:
+    """构建标准 OpenAI 多轮 messages[]：稳定 system + 干净历史 user/assistant + 本轮 user。"""
+    if context_scope not in ("paper", "selection"):
+        raise ValueError("Invalid paper context scope")
+    history = list(messages or [])
+    current = history[-1] if history else {"role": "user", "content": ""}
+    past = history[:-1]
+    ask = str(current.get("content") or "")
+    has_focus = bool(anchor or refs or quote)
+    selection_only = context_scope == "selection" and has_focus
+    out = [{"role": "system", "content": _openai_system_text(
+        ws, answer_style, custom_prompt, evidence,
+        context_scope=context_scope, has_focus=has_focus)}]
+    kept = []
+    for msg in past[-HISTORY:]:
+        if not isinstance(msg, dict) or msg.get("role") not in ("user", "assistant"):
+            continue
+        content = str(msg.get("content") or "")
+        if msg["role"] == "user" and msg.get("documents"):
+            doc_context = documents.context([msg])
+            if doc_context:
+                content = (doc_context + "\n\n" + content) if content else doc_context
+        item = {"role": msg["role"], "content": content}
+        if msg["role"] == "user":
+            imgs = _message_images(ws, msg)
+            if imgs:
+                item["images"] = imgs
+        kept.append(item)
+    # 过滤掉开头不成对的 assistant，保持标准 user/assistant 交替历史。
+    while kept and kept[0]["role"] != "user":
+        kept.pop(0)
+    out.extend(kept)
+    current_content = _openai_current_text(
+        ws, current, ask, anchor, quote, refs, page, seen_pages,
+        incremental=incremental, extra_pages=not selection_only,
+    )
+    current_item = {"role": "user", "content": current_content}
+    current_images = _message_images(ws, current)
+    if current_images:
+        current_item["images"] = current_images
+    out.append(current_item)
+    return out
+
+
 def prompt(ws: Workspace, messages: list[dict], anchor: str | None, quote: str, engine: str, refs: list[dict] | None = None,
            answer_style: str = answer_styles.DEFAULT, context_scope: str = "paper", evidence: str | None = None,
            custom_prompt: str = "", followup: bool = False, page: int | None = None, seen_pages=None) -> str:
@@ -355,20 +519,6 @@ def prompt(ws: Workspace, messages: list[dict], anchor: str | None, quote: str, 
         focus = _turn_context(ws, anchor, quote, refs, page)
         if focus:
             parts.append("本轮补充的引用上下文：\n" + focus)  # i18n-ok
-        if pdf_only:
-            if engine in engines.CLI_ENGINES:
-                if seen_pages is None:
-                    pdf_pages = paper_text.load_pages(ws)
-                    if pdf_pages:
-                        first_n, last_n = min(item.n for item in pdf_pages), max(item.n for item in pdf_pages)
-                        files = (f"extract/page-{first_n:03d}.txt" if first_n == last_n
-                                 else f"extract/page-{first_n:03d}.txt … extract/page-{last_n:03d}.txt")
-                        parts.append(f"（提示：本文全文按页存放在当前工作目录的 {files}，需要核对其他页时直接 Read 对应单页或 Grep extract/page-*.txt；不要读取 *.chars.json。）")  # i18n-ok
-            else:
-                fresh = pdf_context.followup_plan(ws, ask, page, _ref_pages(refs), seen_pages,
-                                                  PAPER_BUDGET, FOLLOWUP_BUDGET).get("text") or ""
-                if fresh:
-                    parts.append(fresh)
         want, colors = wants_marks(ask)
         if want:
             marks = _marks(ws, colors)
@@ -493,19 +643,30 @@ def image_paths(ws: Workspace, messages: list[dict]) -> list[Path]:
     return paths[-4:]
 
 
-def stream(ecfg: dict, text: str, cwd: Path, cancel: threading.Event, on_model=None, meter=None, images: list[Path] | None = None, *, library_scope=False) -> Iterator[str]:
+def stream(ecfg: dict, text: str, cwd: Path, cancel: threading.Event, on_model=None, meter=None, images: list[Path] | None = None, *, library_scope=False,
+           messages: list[dict] | None = None, previous_response_id: str | None = None,
+           store: bool | None = None, on_response=None,
+           fallback_messages: list[dict] | None = None) -> Iterator[str]:
     """on_model(实际模型名)：Claude Code 开头会报它实际用的模型。meter：传了就记下这次回答的 token 用量。"""
     e = ecfg.get("engine")
     bad = netcheck.problem(ecfg)
     if bad:
         raise engines.EngineError(bad)
     images = images or []
+
+    def append_fresh(extra: str):
+        engine_cfg = ecfg.get(e)
+        if isinstance(engine_cfg, dict) and engine_cfg.get("_fresh_prompt"):
+            engine_cfg["_fresh_prompt"] = str(engine_cfg["_fresh_prompt"]) + extra
+
     if images and e == "openai":
         ecfg["openai"]["vision"] = True  # Explicit attachments enable multimodal payloads for this request only.
     if images and engines.image_mode(ecfg) == "text":
         raise engines.EngineError(tr("当前模型未启用看图，请选择支持图片的模型"))
     if images and engines.image_mode(ecfg) == "claude":
-        text += "\n\n读者附上的图片，请用读图工具查看这些本地文件：\n" + "\n".join(str(path) for path in images)  # i18n-ok
+        image_note = "\n\n读者附上的图片，请用读图工具查看这些本地文件：\n" + "\n".join(str(path) for path in images)  # i18n-ok
+        text += image_note
+        append_fresh(image_note)
     try:
         if library_scope and e != "openai":
             ecfg[e]["lean"] = True
@@ -515,11 +676,32 @@ def stream(ecfg: dict, text: str, cwd: Path, cancel: threading.Event, on_model=N
                 yield engines.run(ecfg, text, cwd, images, cancel, meter)
             return
         if e in engines.CLI_ENGINES:
-            text += chat_tools.CODEX_RESEARCH_PROMPT if e == "codex" else chat_tools.RESEARCH_PROMPT
+            research_prompt = chat_tools.CODEX_RESEARCH_PROMPT if e == "codex" else chat_tools.RESEARCH_PROMPT
+            text += research_prompt
+            append_fresh(research_prompt)
         if e == "claude":
             yield from _stream_claude(ecfg["claude"], text, cwd, cancel, on_model, meter)
         elif e == "openai":
-            yield from openai_api.stream(ecfg["openai"], text, cancel, meter, images=images)
+            openai_options = ecfg["openai"]
+            active_messages = messages if messages is not None else openai_options.get("_messages")
+            if active_messages is not None:
+                if any(isinstance(m, dict) and m.get("images") for m in active_messages):
+                    openai_options["vision"] = True
+                active_previous = (previous_response_id if previous_response_id is not None
+                                   else openai_options.get("_previous_response_id"))
+                active_store = store if store is not None else openai_options.get("_store_responses")
+                active_callback = on_response if on_response is not None else openai_options.get("_on_response")
+                active_fallback = (fallback_messages if fallback_messages is not None
+                                   else openai_options.get("_fallback_messages"))
+                api_options = {k: v for k, v in openai_options.items() if not k.startswith("_")}
+                yield from openai_api.stream(api_options, "", cancel, meter, images=None,
+                                             messages=active_messages,
+                                             previous_response_id=active_previous, store=active_store,
+                                             on_response=active_callback,
+                                             fallback_messages=active_fallback)
+            else:
+                api_options = {k: v for k, v in openai_options.items() if not k.startswith("_")}
+                yield from openai_api.stream(api_options, text, cancel, meter, images=images)
         elif e == "opencode":
             options = chat_tools.for_chat(ecfg)
             yield from opencode_cli.stream(options["opencode"], text, cwd, images, cancel, meter)
@@ -533,30 +715,99 @@ def stream(ecfg: dict, text: str, cwd: Path, cancel: threading.Event, on_model=N
 
 
 def _stream_claude(c: dict, text: str, cwd: Path, cancel, on_model=None, meter=None) -> Iterator[str]:
-    """问答可读取、搜索论文和网页；保持无写入、无命令执行的工具范围。"""
+    """问答可读取、搜索论文和网页；单论文会话用稳定 UUID 持久化并隔离 cwd。"""
     exe = engines.claude_path(c)
     if not exe:
         raise engines.EngineError(tr("找不到 Claude Code 命令（先装好并登录 Claude Code）"))
-    args = [exe, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-            "--allowedTools", chat_tools.READ_TOOLS, "--disallowedTools", chat_tools.DENIED_TOOLS,
-            "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"]
-    if c.get("model"):
-        args += ["--model", c["model"]]
-    if c.get("reasoning_effort"):
-        args += ["--effort", c["reasoning_effort"]]
-    said = []
-    try:
-        for piece in _stream_once(args + ["--tools", chat_tools.READ_TOOLS], text, cwd, cancel, on_model, meter):
-            said.append(piece)
-            yield piece
-    except engines.EngineError as e:
-        if said or not engines.option_unknown(e):
+    work_cwd = ensure_chat_workdir(c, Path(cwd), "claude", always=True)
+    session = str(c.get("_session") or "")
+    fresh_session = bool(c.get("_fresh_session"))
+    sink = c.get("_session_sink")
+    fresh_prompt = str(c.get("_fresh_prompt") or text)
+
+    def remember_session(value):
+        if not isinstance(value, str) or not value.strip():
+            return
+        value = value.strip()
+        if isinstance(sink, list) and (not sink or sink[-1] != value):
+            sink.append(value)
+
+    if fresh_session and not session:
+        session = engines.new_claude_session_id()
+        remember_session(session)
+
+    def build_args(*, stateless: bool = False, session_id: str = "", is_fresh: bool = False) -> list[str]:
+        args = [exe, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+                "--allowedTools", chat_tools.READ_TOOLS, "--disallowedTools", chat_tools.DENIED_TOOLS,
+                "--strict-mcp-config", "--disable-slash-commands"]
+        if stateless or not session_id:
+            args += ["--no-session-persistence"]
+        elif is_fresh:
+            args += ["--session-id", session_id]
+        else:
+            args += ["--resume", session_id]
+        if c.get("model"):
+            args += ["--model", c["model"]]
+        if c.get("reasoning_effort"):
+            args += ["--effort", c["reasoning_effort"]]
+        return args
+
+    def attempt(active_text: str, args: list[str], *, with_tools: bool = True, remember: bool = True):
+        """Yield pieces; retain whether any visible text was emitted before an error."""
+        nonlocal_emitted[0] = False
+        on_session = remember_session if remember else None
+        try:
+            source_args = args + ["--tools", chat_tools.READ_TOOLS] if with_tools else args
+            for piece in _stream_once(source_args, active_text, work_cwd, cancel, on_model, meter, on_session):
+                if piece:
+                    nonlocal_emitted[0] = True
+                yield piece
+        except engines.EngineError as e:
+            if with_tools and not nonlocal_emitted[0] and engines.option_unknown(e) and "--tools" in str(e):
+                log.warning("Claude Code 不认 --tools，照旧调用：%s", str(e)[-300:])
+                for piece in _stream_once(args, active_text, work_cwd, cancel, on_model, meter, on_session):
+                    if piece:
+                        nonlocal_emitted[0] = True
+                    yield piece
+                return
             raise
-        log.warning("Claude Code 不认 --tools，照旧调用：%s", str(e)[-300:])
-        yield from _stream_once(args, text, cwd, cancel, on_model, meter)
+
+    nonlocal_emitted = [False]
+    stateless = not session
+    try:
+        yield from attempt(text, build_args(stateless=stateless, session_id=session, is_fresh=fresh_session))
+        return
+    except engines.EngineError as e:
+        if nonlocal_emitted[0]:
+            raise
+        message = str(e)
+        low = message.lower()
+        unknown_option = (engines.option_unknown(e) or "unknown option" in low or "unrecognized" in low
+                          or "invalid option" in low or "no such option" in low)
+        # 旧版 Claude CLI 不认 --session-id / --resume：降级成无状态 --no-session-persistence 重试一次。
+        if session and not stateless and ("--session-id" in message or "--resume" in message) and unknown_option:
+            log.warning("Claude Code 不认会话参数，降级为无状态：%s", message[-300:])
+            if isinstance(sink, list):
+                sink.append(None)
+            nonlocal_emitted[0] = False
+            yield from attempt(fresh_prompt, build_args(stateless=True), with_tools=True, remember=False)
+            return
+        # 会话不存在/过期：生成新 UUID，用 --session-id + _fresh_prompt 重试一次，并写回 sink。
+        if session and not fresh_session and any(token in low for token in (
+            "session", "conversation", "resume", "not found", "no such", "does not exist", "expired", "invalid",
+        )) and "--tools" not in low:
+            new_session = engines.new_claude_session_id()
+            log.warning("Claude Code 会话失效，自动重建：%s", message[-300:])
+            session = new_session
+            fresh_session = True
+            remember_session(new_session)
+            nonlocal_emitted[0] = False
+            yield from attempt(fresh_prompt, build_args(session_id=new_session, is_fresh=True), with_tools=True)
+            return
+        raise
 
 
-def _stream_once(args: list[str], text: str, cwd: Path, cancel, on_model=None, meter=None) -> Iterator[str]:
+def _stream_once(args: list[str], text: str, cwd: Path, cancel, on_model=None, meter=None, on_session=None) -> Iterator[str]:
     proc = engines._popen(args, cwd)
     proc.stdin.write(text)
     proc.stdin.close()
@@ -580,6 +831,8 @@ def _stream_once(args: list[str], text: str, cwd: Path, cancel, on_model=None, m
                 ev = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            if ev.get("session_id") and on_session:
+                on_session(str(ev["session_id"]))
             if ev.get("type") == "system" and ev.get("subtype") == "init" and ev.get("model") and on_model:
                 on_model(ev["model"])
             if ev.get("type") == "stream_event":

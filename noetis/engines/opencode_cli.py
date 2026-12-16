@@ -20,6 +20,7 @@ from pathlib import Path
 from ..app.i18n import tr
 from . import netcheck
 from .chat_tools import opencode_permissions
+from .workspace_sync import sync_chat_workspace
 
 
 def path(c):
@@ -187,61 +188,9 @@ def write_agent_config(work: Path) -> None:
     target.write_text(content, encoding="utf-8")
 
 
-def _copy_if_changed(src: Path, dst: Path) -> None:
-    try:
-        s_stat = src.stat()
-        if dst.is_file():
-            d_stat = dst.stat()
-            if d_stat.st_size == s_stat.st_size and d_stat.st_mtime_ns == s_stat.st_mtime_ns:
-                return
-    except OSError:
-        pass
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, dst)
-
-
 def _sync_chat_files(source: Path, work: Path) -> None:
-    """同步 chat 可读文件；extract 只传 page-*.txt，绝不把 chars.json 带进工作目录。"""
-    for name in ("paper.json", "reader.json"):
-        src = source / name
-        if src.is_file():
-            _copy_if_changed(src, work / name)
-    source_extract = source / "extract"
-    target_extract = work / "extract"
-    expected: dict[str, Path] = {}
-    try:
-        if source_extract.is_dir():
-            for path in source_extract.glob("page-*.txt"):
-                if path.is_file() and not path.is_symlink():
-                    expected[path.name] = path
-    except OSError:
-        expected = {}
-    # 清掉目标 extract 里不再对应源页的文件、*.chars.json 以及其他误放的东西。
-    if target_extract.is_symlink() or (target_extract.exists() and not target_extract.is_dir()):
-        try:
-            target_extract.unlink()
-        except OSError:
-            pass
-    if target_extract.is_dir():
-        try:
-            entries = list(target_extract.iterdir())
-        except OSError:
-            entries = []
-        for entry in entries:
-            if entry.name in expected and entry.is_file() and not entry.is_symlink():
-                continue
-            try:
-                if entry.is_dir() and not entry.is_symlink():
-                    shutil.rmtree(entry)
-                else:
-                    entry.unlink()
-            except OSError:
-                pass
-    for name, src in sorted(expected.items()):
-        try:
-            _copy_if_changed(src, target_extract / name)
-        except OSError:
-            continue
+    """Backward-compatible wrapper for the shared workspace sync helper."""
+    sync_chat_workspace(source, work)
 
 
 def environment(chat=False):
@@ -314,7 +263,7 @@ def _once(exe: str, c: dict, prompt: str, source: Path, images: list[Path], canc
     from . import engines
     env = environment(bool(c.get("_chat")))
     if c.get("_chat"):
-        _sync_chat_files(source, work)
+        sync_chat_workspace(source, work)
     write_agent_config(work)
     env["PWD"] = str(work.resolve())
     proc = subprocess.Popen(build_args(exe, c, images), cwd=work, env=env,
@@ -352,7 +301,7 @@ def stream(c, prompt, cwd, images, cancel=None, meter=None):
         def attempt(active_prompt: str):
             env = environment(bool(c.get("_chat")))
             if c.get("_chat"):
-                _sync_chat_files(source, work_path)
+                sync_chat_workspace(source, work_path)
             write_agent_config(work_path)
             env["PWD"] = str(work_path.resolve())
             proc = subprocess.Popen(build_args(exe, c, images), cwd=work_path, env=env,

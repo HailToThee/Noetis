@@ -19,11 +19,14 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import tempfile
+from functools import lru_cache
 from pathlib import Path
 
 from ..app.i18n import tr
 from .chat_tools import RESEARCH_PROMPT
+from .workspace_sync import ensure_chat_workdir
 
 SPECS = {
     "grok": {"name": "Grok Build", "commands": ("grok",), "efforts": ["low", "medium", "high"]},
@@ -45,6 +48,24 @@ def path(engine: str, c: dict) -> str | None:
     return None
 
 
+@lru_cache(maxsize=16)
+def _help(engine: str, exe: str) -> str:
+    try:
+        res = subprocess.run([exe, "--help"], capture_output=True, text=True, timeout=5,
+                             encoding="utf-8", errors="replace", check=False)
+        return res.stdout or ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def supports_session(engine: str, exe: str | None = None) -> bool:
+    # 三家无头 CLI 在本机均未安装，也没有文档确认可复用的会话参数；保持无状态。
+    if exe is None:
+        exe, engine = engine, ""
+    _help(engine, exe)
+    return False
+
+
 def _grok_agent(p: str) -> bool:
     d = Path(p).parent
     return any((d / n).exists() for n in ("grok.exe", "grok"))
@@ -56,6 +77,7 @@ def run(engine: str, c: dict, prompt: str, cwd: Path, cancel=None, meter=None) -
     name = SPECS[engine]["name"]
     if not exe:
         raise engines.EngineError(tr("找不到 {name} 命令：{cmd}（先装好并登录）", name=name, cmd=c.get("command") or SPECS[engine]["commands"][0]))
+    work_cwd = ensure_chat_workdir(c, Path(cwd), engine)
     timeout = int(c.get("timeout") or 1200)
     args = [exe] + build_args(engine, c)
     prompt += RESEARCH_PROMPT if c.get("_chat") else ONLY_READ
@@ -64,14 +86,14 @@ def run(engine: str, c: dict, prompt: str, cwd: Path, cancel=None, meter=None) -
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(prompt)
         try:
-            out = engines._communicate(engines._popen(args[:1] + ["--prompt-file", file] + args[1:], cwd), "", timeout, cancel)
+            out = engines._communicate(engines._popen(args[:1] + ["--prompt-file", file] + args[1:], work_cwd), "", timeout, cancel)
         finally:
             Path(file).unlink(missing_ok=True)
     elif engine == "agy":
         line = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
-        out = engines._communicate(engines._popen(args, cwd), line, timeout, cancel)
+        out = engines._communicate(engines._popen(args, work_cwd), line, timeout, cancel)
     else:
-        out = engines._communicate(engines._popen(args, cwd), prompt, timeout, cancel)
+        out = engines._communicate(engines._popen(args, work_cwd), prompt, timeout, cancel)
     text, err, used = parse(engine, out, on_model=c.get("_report_model"))
     if meter is not None and used:
         meter.add(**used)

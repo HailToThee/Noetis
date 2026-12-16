@@ -96,7 +96,10 @@ class ChatImagesTest(unittest.TestCase):
             with urllib.request.urlopen(request) as response:
                 return [json.loads(line) for line in response.read().decode().splitlines()]
         model = {"id":"fixture", "name":"Fixture model", "engine":"codex", "model":"fake"}
-        with patch("noetis.server.server.config.load", return_value={}), \
+        home_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(home_tmp.cleanup)
+        with patch("noetis.app.config.HOME", Path(home_tmp.name)), \
+                patch("noetis.server.server.config.load", return_value={}), \
                 patch("noetis.server.server.chat_models.engine_cfg", return_value=({"engine":"codex", "codex":{}}, model)), \
                 patch("noetis.server.server.chat.stream", side_effect=lambda *args, **kwargs: iter(["Image received"])) as stream:
             from tests.pdf.test_blank_footnotes import pdf

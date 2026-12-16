@@ -12,11 +12,13 @@ import os
 import shutil
 import subprocess
 import tempfile
+from functools import lru_cache
 from pathlib import Path
 
 from ..app.i18n import tr
 from . import netcheck
 from .chat_tools import RESEARCH_PROMPT
+from .workspace_sync import sync_chat_workspace
 
 
 _RUNTIME_CONFIG = {
@@ -36,6 +38,22 @@ _PROMPT = (
 
 def path(c: dict) -> str | None:
     return shutil.which(c.get("command") or "zcode")
+
+
+@lru_cache(maxsize=8)
+def _help(exe: str) -> str:
+    try:
+        res = subprocess.run([exe, "--help"], capture_output=True, text=True, timeout=5,
+                             encoding="utf-8", errors="replace", check=False)
+        return res.stdout or ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def supports_session(exe: str) -> bool:
+    # ZCode 官方无头契约没有可验证的 session 复用参数；探测结果不猜参数，保持无状态。
+    _help(exe)
+    return False
 
 
 def build_args(c: dict, workdir: Path, images: list[Path]) -> list[str]:
@@ -85,9 +103,7 @@ def run(c: dict, prompt: str, cwd: Path, images: list[Path], cancel=None, meter=
         with tempfile.TemporaryDirectory(prefix="noetis-zcode-") as folder:
             workdir = Path(folder)
             if c.get("_chat"):
-                for name in ("paper.json", "reader.json"):
-                    if (cwd / name).is_file():
-                        shutil.copyfile(cwd / name, workdir / name)
+                sync_chat_workspace(cwd, workdir)
             args = [exe, *build_args(c, workdir, images)]
             (workdir / "noetis-task.txt").write_text(prompt, encoding="utf-8")
             (workdir / "zcode.json").write_text(json.dumps(_RUNTIME_CONFIG), encoding="utf-8")

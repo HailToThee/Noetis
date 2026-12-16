@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import fnmatch
 import os
+import re
 import shutil
 import ssl
 import subprocess
@@ -16,9 +17,19 @@ from urllib.parse import urlparse
 import certifi
 import truststore
 
-_GNOME_TTL = 10.0
+_PROXY_TTL = 10.0
+_GNOME_TTL = _PROXY_TTL  # backward-compatible alias
 _gnome_cache: tuple[float, dict[str, str], list[str]] = (0.0, {}, [])
+_kde_cache: tuple[float, dict[str, str], list[str]] = (0.0, {}, [])
 _LOOPBACK = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
+
+
+class _IgnoreList(list):
+    """NoProxyFor 列表；ReversedException 为真时它是“只对这些主机用代理”的列表。"""
+
+    def __init__(self, items=(), reversed_exception: bool = False):
+        super().__init__(items)
+        self.reversed_exception = bool(reversed_exception)
 
 
 @lru_cache(maxsize=4)
@@ -105,6 +116,127 @@ def _gnome_proxies() -> tuple[dict[str, str], list[str]]:
     return dict(proxies), list(ignore)
 
 
+def _parse_kioslaverc(text: str) -> dict[str, str]:
+    """读取 kioslaverc 的 [Proxy Settings] 组（文件格式可能被测试直接喂入）。"""
+    values: dict[str, str] = {}
+    lines = (text or "").splitlines()
+    has_sections = any(line.strip().startswith("[") and line.strip().endswith("]") for line in lines)
+    in_group = not has_sections
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            in_group = line[1:-1].strip().lower() == "proxy settings"
+            continue
+        if in_group and "=" in line:
+            key, value = line.split("=", 1)
+            values[key.strip()] = value.strip()
+    return values
+
+
+def _parse_kde_proxies(data) -> tuple[dict[str, str], _IgnoreList]:
+    """解析 KDE Proxy Settings 的 ProxyType/httpProxy/httpsProxy/NoProxyFor。"""
+    values = _parse_kioslaverc(data) if isinstance(data, str) else {
+        str(k): str(v) for k, v in (data or {}).items()
+    }
+    lowered = {str(k).lower(): v for k, v in values.items()}
+
+    def get(key: str) -> str:
+        return _unquote(str(lowered.get(key.lower(), "") or "")).strip()
+
+    if get("ProxyType") != "1":
+        return {}, _IgnoreList()
+
+    def normalize(raw: str) -> str:
+        raw = _unquote(str(raw or "")).strip()
+        if not raw:
+            return ""
+        match = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://(.*)$", raw)
+        scheme = match.group(1).lower() if match else "http"
+        rest = (match.group(2) if match else raw).strip()
+        # KDE 常见格式是 "host port"；也兼容 "host:port" 与 "http://host:port"。
+        if " " in rest:
+            host, port = rest.rsplit(None, 1)
+            rest = f"{host}:{port}" if port.isdigit() else rest.replace(" ", "")
+        if match and scheme not in ("http", "https"):
+            return ""
+        if scheme not in ("http", "https"):
+            scheme = "http"
+        return f"{scheme}://{rest}"
+
+    http_url = normalize(get("httpProxy"))
+    https_url = normalize(get("httpsProxy"))
+    if http_url and not https_url:
+        https_url = http_url
+    elif https_url and not http_url:
+        http_url = https_url
+    proxies: dict[str, str] = {}
+    if http_url:
+        proxies["http"] = http_url
+    if https_url:
+        proxies["https"] = https_url
+    raw_ignore = get("NoProxyFor")
+    ignore = [item.strip() for item in re.split(r"[,;]", raw_ignore) if item.strip()]
+    reversed_exception = get("ReversedException").lower() in ("1", "true", "yes", "on")
+    return proxies, _IgnoreList(ignore, reversed_exception)
+
+
+_KREADCONFIG_KEYS = ("ProxyType", "httpProxy", "httpsProxy", "NoProxyFor", "ReversedException")
+
+
+def _kde_proxies() -> tuple[dict[str, str], _IgnoreList]:
+    global _kde_cache
+    if not sys.platform.startswith("linux"):
+        return {}, _IgnoreList()
+    now = time.monotonic()
+    if now - _kde_cache[0] < _PROXY_TTL:
+        cached_ignore = _IgnoreList(_kde_cache[2], getattr(_kde_cache[2], "reversed_exception", False))
+        return dict(_kde_cache[1]), cached_ignore
+    proxies: dict[str, str] = {}
+    ignore = _IgnoreList()
+    for name in ("kreadconfig6", "kreadconfig5"):
+        exe = shutil.which(name)
+        if not exe:
+            continue
+        try:
+            values: dict[str, str] = {}
+            ok = True
+            for key in _KREADCONFIG_KEYS:
+                res = subprocess.run(
+                    [exe, "--file", "kioslaverc", "--group", "Proxy Settings", "--key", key],
+                    capture_output=True, text=True, timeout=1.5, check=False,
+                )
+                if res.returncode != 0:
+                    ok = False
+                    break
+                values[key] = (res.stdout or "").strip()
+            if ok:
+                proxies, ignore = _parse_kde_proxies(values)
+                break
+        except (OSError, subprocess.SubprocessError):
+            continue
+    _kde_cache = (now, dict(proxies), ignore)
+    return dict(proxies), _IgnoreList(ignore, ignore.reversed_exception)
+
+
+def _pattern_ignored(host: str, raw: str) -> bool:
+    pat = str(raw or "").lower().strip()
+    if not pat:
+        return False
+    if pat == "*":
+        return True
+    if "*" in pat or "?" in pat:
+        if fnmatch.fnmatchcase(host, pat):
+            return True
+        if pat.startswith("*.") and host == pat[2:]:
+            return True
+        return False
+    if pat.startswith("."):
+        return host.endswith(pat) or host == pat[1:]
+    return host == pat or host.endswith("." + pat)
+
+
 def _host_ignored(host: str | None, ignore_hosts: list[str]) -> bool:
     if not host:
         return False
@@ -112,36 +244,32 @@ def _host_ignored(host: str | None, ignore_hosts: list[str]) -> bool:
     if h in _LOOPBACK or h.startswith("127.") or h.endswith(".local"):
         return True
     env_no = os.environ.get("no_proxy") or os.environ.get("NO_PROXY") or ""
-    patterns = list(ignore_hosts) + [p.strip() for p in env_no.split(",") if p.strip()]
-    for raw in patterns:
-        pat = raw.lower().strip()
-        if not pat:
-            continue
-        if pat == "*":
-            return True
-        if "*" in pat or "?" in pat:
-            if fnmatch.fnmatchcase(h, pat):
-                return True
-            if pat.startswith("*.") and h == pat[2:]:
-                return True
-        elif pat.startswith("."):
-            if h.endswith(pat) or h == pat[1:]:
-                return True
-        elif h == pat or h.endswith("." + pat):
-            return True
-    return False
+    env_patterns = [p.strip() for p in env_no.split(",") if p.strip()]
+    if env_patterns and any(_pattern_ignored(h, pat) for pat in env_patterns):
+        return True
+    if getattr(ignore_hosts, "reversed_exception", False):
+        # ReversedException：NoProxyFor 里的主机才走代理，其余主机直连。
+        allowed = [pat for pat in ignore_hosts if str(pat).strip()]
+        return not any(_pattern_ignored(h, pat) for pat in allowed)
+    return any(_pattern_ignored(h, pat) for pat in ignore_hosts)
 
 
 def system_proxies() -> dict[str, str]:
-    """Return environment/OS proxies, including GNOME manual proxy on Linux."""
+    """Return environment/OS proxies, including GNOME/KDE manual proxies on Linux."""
     proxies = urllib.request.getproxies()
     if proxies.get("http") or proxies.get("https"):
         return proxies
-    gnome, ignore = _gnome_proxies()
-    if not gnome:
+    desktop, ignore = _gnome_proxies()
+    if not desktop:
+        desktop, ignore = _kde_proxies()
+    if not desktop:
+        return proxies
+    # 反转白名单无法用标准 NO_PROXY 环境变量表达，避免误伤 CLI 代理语义：
+    # urlopen() 内部仍会完整使用带 reversed_exception 的桌面代理判定。
+    if getattr(ignore, "reversed_exception", False):
         return proxies
     merged = dict(proxies)
-    merged.update(gnome)
+    merged.update(desktop)
     no_items = list(dict.fromkeys(["localhost", "127.0.0.1", "::1", *ignore]))
     merged["no"] = ",".join(no_items)
     return merged
@@ -158,11 +286,13 @@ def urlopen(url, *args, **kwargs):
     kwargs.setdefault("context", _context(os.environ.get("SSL_CERT_FILE"), os.environ.get("SSL_CERT_DIR")))
     env_proxies = urllib.request.getproxies()
     if not (env_proxies.get("http") or env_proxies.get("https")):
-        gnome, ignore = _gnome_proxies()
-        if gnome and not _host_ignored(_target_host(url), ignore):
+        desktop, ignore = _gnome_proxies()
+        if not desktop:
+            desktop, ignore = _kde_proxies()
+        if desktop and not _host_ignored(_target_host(url), ignore):
             context = kwargs.pop("context")
             opener = urllib.request.build_opener(
-                urllib.request.ProxyHandler(gnome),
+                urllib.request.ProxyHandler(desktop),
                 urllib.request.HTTPSHandler(context=context),
             )
             return opener.open(url, *args, **kwargs)

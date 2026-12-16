@@ -7,16 +7,35 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 import tempfile
+from functools import lru_cache
 from pathlib import Path
 
 from ..app.i18n import tr
 from .chat_tools import READ_TOOLS, DENIED_TOOLS
+from .workspace_sync import sync_chat_workspace
 
 
 def path(c: dict) -> str | None:
     commands = (c["command"],) if c.get("command") else ("qodercn", "qoderclicn")
     return next((found for command in commands if (found := shutil.which(command))), None)
+
+
+@lru_cache(maxsize=8)
+def _help(exe: str) -> str:
+    try:
+        res = subprocess.run([exe, "--help"], capture_output=True, text=True, timeout=5,
+                             encoding="utf-8", errors="replace", check=False)
+        return res.stdout or ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def supports_session(exe: str) -> bool:
+    # Qoder CN headless CLI 未提供可验证的续聊参数；保持无状态，避免猜 flag。
+    _help(exe)
+    return False
 
 
 def build_args(c: dict, images: list[Path]) -> list[str]:
@@ -59,10 +78,7 @@ def run(c: dict, prompt: str, cwd: Path, images: list[Path], cancel=None, meter=
     with tempfile.TemporaryDirectory(prefix="noetis-qoder-") as folder:
         work = Path(folder)
         if c.get("_chat"):
-            for name in ("paper.json", "reader.json"):
-                source = cwd / name
-                if source.is_file():
-                    shutil.copyfile(source, work / name)
+            sync_chat_workspace(cwd, work)
         proc = engines._popen(args, work)
         try:
             out = engines._communicate(proc, prompt, int(c.get("timeout") or 1200), cancel)

@@ -12,6 +12,7 @@ import json
 import math
 import mimetypes
 import random
+import re
 import threading
 import time
 import urllib.error
@@ -63,16 +64,20 @@ def _headers(o: dict, stream: bool = False) -> dict:
     return h
 
 
-def _body(o: dict, prompt: str, images: list[Path], stream: bool, temperature: float | None) -> dict:
-    urls = ["data:" + (mimetypes.guess_type(str(p))[0] or "image/png") + ";base64," + base64.b64encode(p.read_bytes()).decode() for p in images] if o.get("vision") else []
-    if kind(o) == "responses":
-        content = [{"type": "input_text", "text": prompt}] + [{"type": "input_image", "image_url": u} for u in urls]
-        body = {"model": o["model"], "input": [{"role": "user", "content": content}], "store": False}
-    else:
-        content = [{"type": "text", "text": prompt}] + [{"type": "image_url", "image_url": {"url": u}} for u in urls] if urls else prompt
-        body = {"model": o["model"], "messages": [{"role": "user", "content": content}]}
+def session_fingerprint(o: dict) -> str:
+    """Responses 续聊会话的配置指纹：切换模型或 base_url 时不能复用旧 response id。"""
+    return f"{str(o.get('base_url') or '').strip().rstrip('/')}|{o.get('model') or ''}|{kind(o)}"
+
+
+def _image_data_url(path) -> str:
+    path = Path(path)
+    mime = mimetypes.guess_type(str(path))[0] or "image/png"
+    return "data:" + mime + ";base64," + base64.b64encode(path.read_bytes()).decode()
+
+
+def _apply_body_options(o: dict, body: dict, k: str, stream: bool, temperature: float | None) -> dict:
     if o.get("reasoning_effort"):
-        if kind(o) == "responses":
+        if k == "responses":
             body["reasoning"] = {"effort": o["reasoning_effort"]}
         else:
             body["reasoning_effort"] = o["reasoning_effort"]
@@ -82,15 +87,205 @@ def _body(o: dict, prompt: str, images: list[Path], stream: bool, temperature: f
         body["temperature"] = temperature
     if stream:
         body["stream"] = True
-        if kind(o) == "chat":
-            body["stream_options"] = {"include_usage": True}  # 最后一块带上 token 用量；不认这个参数的接口会去掉再发
+        if k == "chat":
+            body["stream_options"] = {"include_usage": True}
     return body
+
+
+def _body(o: dict, prompt: str, images: list[Path], stream: bool, temperature: float | None) -> dict:
+    urls = ["data:" + (mimetypes.guess_type(str(p))[0] or "image/png") + ";base64," + base64.b64encode(p.read_bytes()).decode() for p in images] if o.get("vision") else []
+    k = kind(o)
+    if k == "responses":
+        content = [{"type": "input_text", "text": prompt}] + [{"type": "input_image", "image_url": u} for u in urls]
+        body = {"model": o["model"], "input": [{"role": "user", "content": content}], "store": False}
+    else:
+        content = [{"type": "text", "text": prompt}] + [{"type": "image_url", "image_url": {"url": u}} for u in urls] if urls else prompt
+        body = {"model": o["model"], "messages": [{"role": "user", "content": content}]}
+    return _apply_body_options(o, body, k, stream, temperature)
+
+
+def _messages_content_parts(content, image_urls: list[str], *, text_type: str, image_type: str) -> list[dict]:
+    parts: list[dict] = []
+    if isinstance(content, list):
+        parts.extend(content)
+    elif isinstance(content, str):
+        if content:
+            parts.append({"type": text_type, "text": content})
+    elif content:
+        parts.append({"type": text_type, "text": str(content)})
+    for url in image_urls:
+        if image_type == "image_url":
+            parts.append({"type": "image_url", "image_url": {"url": url}})
+        else:
+            parts.append({"type": "input_image", "image_url": url})
+    if not parts:
+        parts.append({"type": text_type, "text": ""})
+    return parts
+
+
+def _chat_messages(messages: list[dict], images: list[Path] | None = None) -> list[dict]:
+    """把内部消息列表转成标准 Chat Completions messages；图片保留在原来那一轮。"""
+    out = []
+    for msg in messages or []:
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role") or "user")
+        content = msg.get("content") or ""
+        if role not in ("system", "user", "assistant", "tool"):
+            continue
+        if role == "system":
+            out.append({"role": "system", "content": content if isinstance(content, str) else str(content)})
+            continue
+        urls = []
+        for image in msg.get("images") or []:
+            try:
+                urls.append(_image_data_url(image))
+            except OSError:
+                continue
+        if urls:
+            parts = _messages_content_parts(content, urls, text_type="text", image_type="image_url")
+            out.append({"role": role, "content": parts})
+        else:
+            out.append({"role": role, "content": content})
+    if images:
+        # 兼容显式通过 images= 传递当前轮附件的调用方。
+        for msg in reversed(out):
+            if msg.get("role") == "user":
+                urls = []
+                for image in images:
+                    try:
+                        urls.append(_image_data_url(image))
+                    except OSError:
+                        continue
+                if urls:
+                    msg["content"] = _messages_content_parts(msg.get("content") or "", urls, text_type="text", image_type="image_url")
+                break
+    return out
+
+
+def _responses_split_system(messages: list[dict], instructions: str | None = None) -> tuple[str, list[dict]]:
+    parts = []
+    if instructions:
+        parts.append(str(instructions))
+    conv = []
+    for msg in messages or []:
+        if not isinstance(msg, dict):
+            continue
+        role = msg.get("role")
+        if role == "system":
+            content = msg.get("content") or ""
+            if content:
+                parts.append(str(content))
+            continue
+        if role in ("user", "assistant"):
+            conv.append(msg)
+    return "\n\n".join(part for part in parts if part), conv
+
+
+def _responses_input_items(messages: list[dict], images: list[Path] | None = None) -> list[dict]:
+    items = []
+    # images 参数只用于没有任何图片消息时作为兼容附件追加到最后一条 user。
+    image_added = False
+    for msg in messages or []:
+        role = msg.get("role")
+        content = msg.get("content") or ""
+        if role not in ("user", "assistant"):
+            continue
+        urls = []
+        for image in msg.get("images") or []:
+            try:
+                urls.append(_image_data_url(image))
+            except OSError:
+                continue
+        if role == "assistant":
+            if isinstance(content, list):
+                parts = content
+            else:
+                parts = [{"type": "output_text", "text": content if isinstance(content, str) else str(content)}]
+            items.append({"role": "assistant", "content": parts})
+        else:
+            if images and msg is (messages[-1] if messages else None):
+                for image in images:
+                    try:
+                        urls.append(_image_data_url(image))
+                    except OSError:
+                        continue
+                image_added = bool(images)
+            parts = _messages_content_parts(content, urls, text_type="input_text", image_type="input_image")
+            items.append({"role": "user", "content": parts})
+    if images and not image_added:
+        # 很老的调用可能只有 images 没有消息角色，仍补到最后一个 user。
+        for item in reversed(items):
+            if item.get("role") == "user":
+                urls = []
+                for image in images:
+                    try:
+                        urls.append(_image_data_url(image))
+                    except OSError:
+                        continue
+                item["content"] = _messages_content_parts(item.get("content") or [], urls, text_type="input_text", image_type="input_image")
+                break
+    return items
+
+
+def _responses_current_messages(messages: list[dict]) -> list[dict]:
+    """已有 previous_response_id 时只发最后一轮 assistant 之后的增量消息。"""
+    conv = [msg for msg in messages if msg.get("role") in ("user", "assistant")]
+    last_assistant = max((i for i, msg in enumerate(conv) if msg.get("role") == "assistant"), default=-1)
+    tail = conv[last_assistant + 1:]
+    if not tail and conv:
+        tail = conv[-1:]
+    return tail
+
+
+def _structured_body(o: dict, messages: list[dict], *, stream: bool, temperature: float | None,
+                     instructions: str | None = None, previous_response_id: str | None = None,
+                     store: bool = False, images: list[Path] | None = None,
+                     incremental: bool = False) -> dict:
+    k = kind(o)
+    if k == "chat":
+        body = {"model": o["model"], "messages": _chat_messages(messages, images)}
+        return _apply_body_options(o, body, k, stream, temperature)
+    system_text, conv = _responses_split_system(messages, instructions)
+    selected = _responses_current_messages(conv) if incremental else conv
+    input_items = _responses_input_items(selected, images)
+    body = {"model": o["model"], "input": input_items, "store": bool(store)}
+    if system_text:
+        body["instructions"] = system_text
+    if previous_response_id:
+        body["previous_response_id"] = previous_response_id
+    return _apply_body_options(o, body, k, stream, temperature)
+
+
+def _merge_system_into_first_user(body: dict) -> bool:
+    msgs = body.get("messages")
+    if not isinstance(msgs, list):
+        return False
+    system = [m for m in msgs if isinstance(m, dict) and m.get("role") == "system"]
+    if not system:
+        return False
+    rest = [m for m in msgs if not (isinstance(m, dict) and m.get("role") == "system")]
+    if not rest:
+        rest = [{"role": "user", "content": ""}]
+    text = "\n\n".join(str(m.get("content") or "") for m in system if m.get("content"))
+    first = dict(rest[0])
+    content = first.get("content")
+    if isinstance(content, list):
+        if text:
+            first["content"] = [{"type": "text", "text": text}] + list(content)
+    elif isinstance(content, str):
+        first["content"] = (text + "\n\n" + content).strip() if text else content
+    else:
+        first["content"] = (text + "\n\n" + str(content or "")).strip() if text else str(content or "")
+    rest[0] = first
+    body["messages"] = rest
+    return True
 
 
 def _open(o: dict, body: dict, stream: bool):
     """发请求。有的模型（推理模型、Kimi K2 系列）不让改 temperature、有的接口不认 stream_options，报 400 时去掉再发。"""
     path = "/responses" if kind(o) == "responses" else "/chat/completions"
-    for _ in range(3):
+    for _ in range(5):
         req = urllib.request.Request(_base(o) + path, data=json.dumps(body).encode(), headers=_headers(o, stream))
         try:
             return api_diagnostics.capture(http.urlopen(req, timeout=int(o.get("timeout") or 600)), o)
@@ -98,6 +293,11 @@ def _open(o: dict, body: dict, stream: bool):
             detail = e.read(300).decode("utf-8", "replace")
             api_diagnostics.http_error(e, o, detail)
             e.close()
+            low = detail.lower()
+            if (e.code == 400 and kind(o) == "chat" and "system" in low
+                    and any(word in low for word in ("role", "message", "support", "invalid", "unsupported", "not allowed"))
+                    and _merge_system_into_first_user(body)):
+                continue
             drop = next((k for k in ("temperature", "stream_options") if k in detail and k in body), None)
             if e.code == 400 and drop:
                 body = {k: v for k, v in body.items() if k != drop}
@@ -268,21 +468,93 @@ def _sleep(seconds: float, cancel) -> None:
 
 
 # ---------- 逐字输出（问 AI 用） ----------
-def stream(o: dict, text: str, cancel, meter=None, images: list[Path] | None = None) -> Iterator[str]:
-    if cancel.is_set():
-        raise Cancelled()
-    body = _body(o, text, images or [], True, None if kind(o) == "responses" else 0.4)
+def _open_stream(o: dict, body: dict, cancel):
     try:
-        r = _open(o, body, True)
+        return _open(o, body, True)
     except urllib.error.HTTPError as e:
-        raise _http_error(e)
+        err = _http_error(e)
+        err.status = getattr(e, "code", None)
+        err.detail = getattr(e, "detail", "")
+        raise err
+    except EngineError:
+        raise
     except Exception as e:  # noqa: BLE001
         raise EngineError(tr("连不上接口：{err}", err=e))
+
+
+def _stream_body(o: dict, body: dict, cancel, meter=None, on_response=None) -> Iterator[str]:
+    r = _open_stream(o, body, cancel)
     with r:
-        if cancel.is_set():
+        if cancel is not None and cancel.is_set():
             raise Cancelled()
-        pieces = _responses_pieces(r, cancel, meter) if kind(o) == "responses" else _chat_pieces(r, cancel, meter)
+        if kind(o) == "responses":
+            pieces = _responses_pieces(r, cancel, meter, on_response)
+        else:
+            pieces = _chat_pieces(r, cancel, meter)
         yield from _strip_think(pieces)
+
+
+def _responses_fallback_allowed(err: Exception) -> bool:
+    status = getattr(err, "status", None)
+    if status in (400, 404, 422):
+        return True
+    if status is not None:
+        return False
+    low = str(err).lower()
+    return any(token in low for token in (
+        "previous_response", "previous response", "response_id", "response id", "store",
+        "not found", "no such", "does not exist", "expired", "unsupported", "invalid request",
+    ))
+
+
+def stream(o: dict, text: str = "", cancel=None, meter=None, images: list[Path] | None = None, *,
+           messages: list[dict] | None = None, instructions: str | None = None,
+           previous_response_id: str | None = None, store: bool | None = None,
+           on_response=None, fallback_messages: list[dict] | None = None) -> Iterator[str]:
+    if cancel is not None and cancel.is_set():
+        raise Cancelled()
+    if messages is None:
+        body = _body(o, text, images or [], True, None if kind(o) == "responses" else 0.4)
+        yield from _stream_body(o, body, cancel, meter)
+        return
+    if kind(o) == "chat":
+        body = _structured_body(o, messages, stream=True, temperature=0.4, images=images)
+        yield from _stream_body(o, body, cancel, meter)
+        return
+    # Responses structured conversation: first turn sends instructions + full input + store;
+    # followup with previous_response_id sends only the current incremental turn.
+    effective_store = True if store is None else bool(store)
+    full_source = fallback_messages if fallback_messages is not None else messages
+    full_body = _structured_body(
+        o, full_source, stream=True, temperature=None, instructions=instructions,
+        previous_response_id=None, store=False, images=images, incremental=False,
+    )
+    body = _structured_body(
+        o, messages, stream=True, temperature=None, instructions=instructions,
+        previous_response_id=previous_response_id, store=effective_store, images=images,
+        incremental=bool(previous_response_id),
+    )
+    emitted = False
+    try:
+        for piece in _stream_body(o, body, cancel, meter, on_response):
+            if piece:
+                emitted = True
+            yield piece
+    except EngineError as err:
+        if emitted or (not previous_response_id and not effective_store):
+            raise
+        if not _responses_fallback_allowed(err):
+            raise
+        if on_response is not None:
+            on_response(None)
+    else:
+        return
+    # 第三方 /responses 网关不支持 store/previous_response_id，或 response id 已失效：
+    # 无感降级为 store=False + 完整多轮 input[] + 同一份稳定 instructions。
+    fallback = dict(full_body)
+    fallback["store"] = False
+    fallback.pop("previous_response_id", None)
+    yield from _stream_body(o, fallback, cancel, meter, None)
 
 
 _DONE, _EMPTY, _PARTIAL = object(), object(), object()
@@ -307,7 +579,7 @@ def _events(r, cancel) -> Iterator[dict | None]:
     已攒下的 data 本身就是完整 JSON 时，碰到下一行 data 或连接结束也照样交出去。"""
     data = []
     for raw in r:
-        if cancel.is_set():
+        if cancel is not None and cancel.is_set():
             raise Cancelled()
         line = raw.decode("utf-8", "replace").rstrip("\r\n")
         is_data = line.startswith("data:") or line == "data"
@@ -358,16 +630,26 @@ def _chat_pieces(r, cancel, meter=None) -> Iterator[str]:
         raise StreamInterrupted(tr("接口连接提前结束，回答未完成，请重试。"))
 
 
-def _responses_pieces(r, cancel, meter=None) -> Iterator[str]:
+def _responses_pieces(r, cancel, meter=None, on_response=None) -> Iterator[str]:
+    created_rid = ""
     for ev in _events(r, cancel):
         t = (ev or {}).get("type", "")
         if ev is None:
             break  # Responses requires a response.completed event.
+        if t in ("response.created", "response.in_progress"):
+            res = ev.get("response") or {}
+            rid = res.get("id") or ev.get("response_id")
+            if rid:
+                created_rid = str(rid)
+            continue
         if t in ("response.completed", "response.incomplete", "response.failed"):
             res = ev.get("response") or {}
+            rid = str(res.get("id") or ev.get("response_id") or created_rid or "")
             _check_response_status({**res, "status": res.get("status") or t.split(".")[1]})
             if meter is not None:
                 meter.add(**usage.from_openai(res))
+            if t == "response.completed" and rid and on_response is not None:
+                on_response(rid)
             return
         if t == "response.output_text.delta":
             yield ev.get("delta") or ""

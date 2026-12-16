@@ -55,6 +55,11 @@ def thread_engine_session(ws: Workspace, tid: str, engine: str) -> str:
     return str(((thread.get("engine_sessions") or {}).get(engine)) or "")
 
 
+def thread_engine_session_meta(ws: Workspace, tid: str, engine: str) -> dict:
+    thread = get(ws, tid) or {}
+    return dict((((thread.get("engine_session_meta") or {}).get(engine)) or {}))
+
+
 def open_thread_session(ws: Workspace, tid: str, engine: str, new_session) -> tuple[str, bool]:
     session = thread_engine_session(ws, tid, engine)
     if session:
@@ -63,7 +68,8 @@ def open_thread_session(ws: Workspace, tid: str, engine: str, new_session) -> tu
 
 
 def append(ws: Workspace, tid: str, user: dict, answer: str, model_id: str, model_name: str, used: dict | None = None,
-           *, sources=None, missing=None, engine: str | None = None, engine_session: str | None = None) -> dict:
+           *, sources=None, missing=None, engine: str | None = None, engine_session: str | None = None,
+           engine_session_meta: dict | None = None, engine_session_clear: bool = False) -> dict:
     """存一问一答；对话不存在就新建（标题取第一个问题）。回答页边笔记里的问题时，同时写成那条笔记的回复。"""
     stamp = now_iso()
     style = answer_styles.parse(user.get("answer_style"))
@@ -85,8 +91,13 @@ def append(ws: Workspace, tid: str, user: dict, answer: str, model_id: str, mode
             chat["threads"].append(t)
         t["messages"] += [{**user, "role": "user", "at": stamp, "answer_style": style}, msg]
         t.update(updated=stamp, model=model_id, answer_style=style, chat_options=user.get("chat_options", {}))
-        if engine and engine_session:
+        if engine and engine_session_clear:
+            t.setdefault("engine_sessions", {}).pop(engine, None)
+            t.setdefault("engine_session_meta", {}).pop(engine, None)
+        elif engine and engine_session:
             t.setdefault("engine_sessions", {})[engine] = engine_session
+        if engine and engine_session_meta is not None:
+            t.setdefault("engine_session_meta", {})[engine] = dict(engine_session_meta)
     ws.update("chat", apply)
     note_id = user.get("note")
     if note_id and answer.strip():

@@ -201,7 +201,7 @@ class PdfPaperContextTest(unittest.TestCase):
                 self.assertIn("不要写文件", prompt)
                 self.assertNotIn("paper.json", prompt)
 
-    def test_followup_does_not_auto_inject_pages_for_opencode_and_keeps_explicit_only_for_api(self):
+    def test_followup_sends_clean_question_for_all_engines_without_auto_pages(self):
         pages = {
             1: "1. Introduction\nintro-unique " + "intro filler " * 520,
             2: "2. Method\nmethod-unique " + "method filler " * 520,
@@ -218,18 +218,28 @@ class PdfPaperContextTest(unittest.TestCase):
                                 followup=True, page=3, seen_pages=seen)
         self.assertEqual(follow_oc, "读者现在问：Execution-TTT如何读取它")
         self.assertEqual(chat.context_pages(ws, "Execution-TTT如何读取它", 3, [], followup=True, seen_pages=seen, engine="opencode"), [])
-        # 无工具调用的 HTTP API 模型追问时：仅显式点名新章节才补页，关键词/当前页不乱塞。
-        follow_api_kw = chat.prompt(ws, [{"role": "user", "content": "Execution-TTT如何读取它"}], None, "", "openai",
-                                    followup=True, page=3, seen_pages=seen)
-        self.assertNotIn("results-other", follow_api_kw)
-        follow_api_sec = chat.prompt(ws, [{"role": "user", "content": "3.1"}], None, "", "openai",
-                                     followup=True, page=1, seen_pages=seen)
-        self.assertIn("hit-unique", follow_api_sec)
-        self.assertNotIn("intro-unique", follow_api_sec)
-        again = chat.prompt(ws, [{"role": "user", "content": "3.1"}], None, "", "openai",
-                            followup=True, page=1, seen_pages={1, 2, 3, 4, 5})
-        self.assertNotIn("hit-unique", again)
-        self.assertLess(len(again), 200)
+        # 统一纯净追问：OpenAI/API 也不在聊天提示词里自动注入页面，显式增量由 openai_messages 单独构建。
+        for engine in ("openai", "claude", "codex", "opencode"):
+            with self.subTest(engine=engine):
+                follow_kw = chat.prompt(ws, [{"role": "user", "content": "Execution-TTT如何读取它"}], None, "", engine,
+                                        followup=True, page=3, seen_pages=seen)
+                self.assertEqual(follow_kw, "读者现在问：Execution-TTT如何读取它")
+                follow_sec = chat.prompt(ws, [{"role": "user", "content": "3.1"}], None, "", engine,
+                                         followup=True, page=1, seen_pages=seen)
+                self.assertEqual(follow_sec, "读者现在问：3.1")
+                again = chat.prompt(ws, [{"role": "user", "content": "3.1"}], None, "", engine,
+                                    followup=True, page=1, seen_pages={1, 2, 3, 4, 5})
+                self.assertEqual(again, "读者现在问：3.1")
+        # openai_messages 仍仅对显式章节做确定性增量页面，不按宽泛关键词/当前页乱塞。
+        from noetis.chat import chat as chat_mod
+        msgs = chat_mod.openai_messages(ws, [{"role": "user", "content": "3.1"}], None, "", "openai",
+                                        followup=True, page=1, seen_pages=seen)
+        self.assertIn("hit-unique", msgs[-1]["content"])
+        self.assertNotIn("intro-unique", msgs[-1]["content"])
+        kw_msgs = chat_mod.openai_messages(ws, [{"role": "user", "content": "Execution-TTT如何读取它"}], None, "",
+                                           "openai", followup=True, page=3, seen_pages=seen)
+        self.assertNotIn("results-other", kw_msgs[-1]["content"])
+        self.assertEqual(kw_msgs[-1]["content"], "Execution-TTT如何读取它")
 
 
 class PdfChatHandlerTest(unittest.TestCase):
@@ -299,13 +309,15 @@ class PdfChatHandlerTest(unittest.TestCase):
         self.assertEqual(plan["pages"], [1])
         self.assertNotIn(2, plan["pages"])
 
-    def test_legacy_opencode_followup_includes_extract_path_hint(self):
+    def test_followup_does_not_inject_extract_tool_hint_or_passive_page(self):
         out = chat.prompt(
             self.ws, [{"role": "user", "content": "为我讲一下第三章"}],
             anchor=None, quote="", engine="opencode", followup=True, page=2, seen_pages=None,
         )
-        self.assertIn("extract/page-001.txt … extract/page-003.txt", out)
-        self.assertIn("*.chars.json", out)
+        self.assertEqual(out, "读者现在问：为我讲一下第三章")
+        self.assertNotIn("extract/page-001.txt", out)
+        self.assertNotIn("*.chars.json", out)
+        self.assertNotIn("读者当前正在看", out)
 
 
 if __name__ == "__main__":

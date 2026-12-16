@@ -23,6 +23,15 @@ dist/
 
 # 本机工具和内部工作记录
 .claude/
+/opencode/
+/claude/
+/codex/
+/codebuddy/
+/zcode/
+/qoder/
+/grok/
+/agy/
+/cursor/
 .ruff_cache/
 /docs/tasks/
 /.maintainer/

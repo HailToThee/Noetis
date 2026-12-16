@@ -3,6 +3,7 @@ import os
 import ssl
 import tempfile
 import threading
+import types
 import unittest
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -136,3 +137,109 @@ class GnomeProxyTest(unittest.TestCase):
         self.assertEqual(env["HTTPS_PROXY"], "http://127.0.0.1:7897")
         self.assertEqual(env["HTTP_PROXY"], "http://127.0.0.1:7897")
         self.assertIn("127.0.0.1", env["NO_PROXY"])
+
+
+class KdeProxyTest(unittest.TestCase):
+    SAMPLE = (
+        "[Proxy Settings]\n"
+        "ProxyType=1\n"
+        'httpProxy="127.0.0.1 7897"\n'
+        "httpsProxy=http://127.0.0.1:7897\n"
+        "NoProxyFor=localhost,127.0.0.1,*.internal.example\n"
+        "ReversedException=false\n"
+    )
+
+    def setUp(self):
+        http._kde_cache = (0.0, {}, [])
+
+    def test_parse_kde_space_and_url_formats_none_and_no_proxy(self):
+        proxies, ignore = http._parse_kde_proxies(self.SAMPLE)
+        self.assertEqual(proxies, {"http": "http://127.0.0.1:7897", "https": "http://127.0.0.1:7897"})
+        self.assertIn("*.internal.example", ignore)
+        for host in ("localhost", "127.0.0.1", "127.1.2.3", "::1", "host.local"):
+            self.assertTrue(http._host_ignored(host, ignore), host)
+        self.assertTrue(http._host_ignored("api.internal.example", ignore))
+        self.assertFalse(http._host_ignored("arxiv.org", ignore))
+        # 只填 httpProxy 时 https 复用 http
+        only_http = "ProxyType=1\nhttpProxy=10.0.0.1 8888\n"
+        self.assertEqual(http._parse_kde_proxies(only_http)[0],
+                         {"http": "http://10.0.0.1:8888", "https": "http://10.0.0.1:8888"})
+        self.assertEqual(http._parse_kde_proxies("ProxyType=0\nhttpProxy=127.0.0.1 7897\n"), ({}, []))
+
+    def test_parse_kde_reversed_exception_uses_allow_list(self):
+        text = ("ProxyType=1\nhttpProxy=127.0.0.1 7897\nNoProxyFor=intranet.example,*.corp.test\n"
+                "ReversedException=true\n")
+        proxies, ignore = http._parse_kde_proxies(text)
+        self.assertEqual(proxies["https"], "http://127.0.0.1:7897")
+        self.assertFalse(http._host_ignored("intranet.example", ignore))
+        self.assertFalse(http._host_ignored("app.corp.test", ignore))
+        self.assertTrue(http._host_ignored("external.example", ignore))
+        self.assertTrue(http._host_ignored("127.0.0.1", ignore))
+        # system_proxies 无法用 NO_PROXY 表达反转白名单：不把代理暴露给全局环境变量。
+        with patch("urllib.request.getproxies", return_value={}), \
+                patch.object(http, "_gnome_proxies", return_value=({}, [])), \
+                patch.object(http, "_kde_proxies", return_value=(proxies, ignore)):
+            self.assertEqual(http.system_proxies(), {})
+
+    def test_kde_non_http_proxy_scheme_is_not_rewritten(self):
+        proxies, ignore = http._parse_kde_proxies(
+            "ProxyType=1\nhttpProxy=socks5://127.0.0.1:1080\nhttpsProxy=socks5://127.0.0.1:1080\n"
+        )
+        self.assertEqual(proxies, {})
+        self.assertEqual(ignore, [])
+
+    def test_netcheck_proxy_env_uses_kde_system_proxies_without_proxy_env(self):
+        from noetis.engines import netcheck
+        clean_env = {k: v for k, v in os.environ.items()
+                     if k.lower() not in ("http_proxy", "https_proxy", "all_proxy", "no_proxy")}
+        with patch.dict(os.environ, clean_env, clear=True), \
+             patch.object(http, "system_proxies", return_value={
+                 "http": "http://127.0.0.1:7897", "https": "http://127.0.0.1:7897",
+                 "no": "localhost,127.0.0.1,ignored.example"}):
+            env = netcheck.proxy_env()
+        self.assertEqual(env["HTTPS_PROXY"], "http://127.0.0.1:7897")
+        self.assertEqual(env["HTTP_PROXY"], "http://127.0.0.1:7897")
+        self.assertIn("ignored.example", env["NO_PROXY"])
+
+    def test_kde_probe_order_cache_and_system_urlopen_routing(self):
+        values = {
+            "ProxyType": "1",
+            "httpProxy": '"127.0.0.1 7897"',
+            "httpsProxy": "http://127.0.0.1:7897",
+            "NoProxyFor": "localhost,ignored.example",
+            "ReversedException": "false",
+        }
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(argv)
+            key = argv[argv.index("--key") + 1]
+            return types.SimpleNamespace(returncode=0, stdout=values[key] + "\n")
+
+        def which(name):
+            return "/usr/bin/kreadconfig6" if name == "kreadconfig6" else None
+
+        with patch.object(http.shutil, "which", side_effect=which), \
+                patch.object(http.subprocess, "run", side_effect=fake_run):
+            proxies, ignore = http._kde_proxies()
+            self.assertEqual(proxies["http"], "http://127.0.0.1:7897")
+            self.assertIn("ignored.example", ignore)
+            self.assertEqual(calls[0][0], "/usr/bin/kreadconfig6")
+            self.assertIn("ProxyType", calls[0])
+            count = len(calls)
+            again, _ = http._kde_proxies()
+            self.assertEqual(again, proxies)
+            self.assertEqual(len(calls), count)  # 10 秒 TTL 缓存
+
+        with patch("urllib.request.getproxies", return_value={}), \
+                patch.object(http, "_gnome_proxies", return_value=({}, [])), \
+                patch.object(http, "_kde_proxies", return_value=(proxies, ignore)), \
+                patch("urllib.request.build_opener") as build_opener, \
+                patch("urllib.request.urlopen", return_value="direct") as direct_open:
+            build_opener.return_value.open.return_value = "proxied"
+            self.assertEqual(http.system_proxies()["http"], "http://127.0.0.1:7897")
+            self.assertIn("ignored.example", http.system_proxies()["no"])
+            self.assertEqual(http.urlopen("https://arxiv.org/pdf/1.pdf", timeout=5), "proxied")
+            self.assertEqual(http.urlopen("https://ignored.example/", timeout=5), "direct")
+            self.assertEqual(http.urlopen("http://127.0.0.1:8765/", timeout=5), "direct")
+            self.assertEqual(direct_open.call_count, 2)

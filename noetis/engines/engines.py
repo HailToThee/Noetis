@@ -15,11 +15,14 @@ import shutil
 import subprocess
 import tempfile
 import threading
+from functools import lru_cache
 from pathlib import Path
+from uuid import uuid4
 
 from ..app.i18n import tr
 from .timing import stage
 from . import agent_cli, codebuddy_cli, codex_lean, netcheck, usage, opencode_cli, zcode_cli, qoder_cli
+from .workspace_sync import ensure_chat_workdir
 from ..app.log import log
 
 
@@ -132,6 +135,62 @@ def cli_path(engine: str, c: dict) -> str | None:
     return agent_cli.path(engine, c)
 
 
+def new_claude_session_id() -> str:
+    return str(uuid4())
+
+
+@lru_cache(maxsize=8)
+def _claude_help(exe: str) -> str:
+    try:
+        res = subprocess.run([exe, "--help"], capture_output=True, text=True, timeout=5,
+                             encoding="utf-8", errors="replace", check=False)
+        return res.stdout or ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def claude_supports_session(exe: str) -> bool:
+    text = _claude_help(exe)
+    if not text:
+        # 探测不可用时按兼容路径尝试；旧版 CLI 报 unknown option 时 _stream_claude 会降级。
+        return True
+    return "--session-id" in text and "--resume" in text
+
+
+@lru_cache(maxsize=16)
+def _command_help(exe: str, args: tuple[str, ...]) -> str:
+    try:
+        res = subprocess.run([exe, *args, "--help"], capture_output=True, text=True, timeout=5,
+                             encoding="utf-8", errors="replace", check=False)
+        return res.stdout or ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def codex_supports_session(exe: str) -> bool:
+    text = _command_help(exe, ("exec", "resume"))
+    if not text:
+        return True
+    return "SESSION_ID" in text or "--last" in text
+
+
+def codex_supports_archive(exe: str) -> bool:
+    text = _command_help(exe, ("archive",))
+    return bool(text) and ("archive" in text.lower() or "--help" in text.lower())
+
+
+def archive_codex_session(exe: str, session_id: str) -> bool:
+    """Best-effort archive; failures are intentionally silent."""
+    if not session_id:
+        return False
+    try:
+        res = subprocess.run([exe, "archive", str(session_id)], capture_output=True, text=True,
+                             timeout=15, encoding="utf-8", errors="replace", check=False)
+        return res.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def _popen(args: list[str], cwd: Path):
     return subprocess.Popen(args, cwd=str(cwd), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, encoding="utf-8", errors="replace", creationflags=_NO_WINDOW,
@@ -172,33 +231,6 @@ def run_claude(c: dict, prompt: str, cwd: Path, cancel=None, meter=None) -> str:
     return res.get("result") or ""
 
 
-def run_codex(c: dict, prompt: str, cwd: Path, images: list[Path], cancel=None, meter=None) -> str:
-    """c["lean"]：不拉起用户 Codex 配置里的 MCP 服务（翻译时用，见 codex_lean）。
-    这些覆盖参数让 Codex 报配置错误时，去掉它们照旧再调一次。"""
-    exe = codex_path(c)
-    if not exe:
-        raise EngineError(tr("找不到 Codex 命令：{cmd}（先装好并登录 Codex CLI）", cmd=c.get("command") or "codex"))
-    lean = codex_lean.args() if c.get("lean") else []
-    try:
-        text, out = _codex_once(exe, c, prompt, cwd, images, cancel, lean)
-    except EngineError as e:  # 配置覆盖不被认时 codex 直接退出、只写 stderr
-        if not lean or not _CONFIG_ERR.search(str(e)):
-            raise
-        text, out = "", str(e)
-    if not text and lean and _CONFIG_ERR.search(out or ""):
-        log.warning("Codex 不认关掉 MCP 的参数，照旧调用：%s", (out or "")[-300:])
-        text, out = _codex_once(exe, c, prompt, cwd, images, cancel, [])
-    events = _json_lines(out)
-    if meter is not None:
-        for e in events:
-            if e.get("type") == "turn.completed":
-                meter.add(**usage.from_codex(e))
-    if not text:
-        errs = [str(e.get("message") or (e.get("error") or {}).get("message") or "") for e in events if e.get("type") in ("error", "turn.failed")]
-        raise EngineError(tr("Codex 没有给出结果：{msg}", msg=(next((m for m in reversed(errs) if m), "") or (out or "")[-300:])))
-    return text
-
-
 _CONFIG_ERR = re.compile(r"config|mcp_servers|notify|unknown (field|key)|invalid", re.I)
 _OPTION_ERR = re.compile(r"unknown option|--tools", re.I)
 CLAUDE_LEAN = ["--tools", "Read"]  # 只给 Read 一个工具（见 run_claude）
@@ -218,15 +250,118 @@ def for_translation(cfg: dict) -> dict:
     return out
 
 
+_RESUME_ERR = re.compile(r"session|thread|resume|not found|no such|unknown option|unexpected argument|does not exist", re.I)
+
+
+def _codex_session_id(out: str) -> str:
+    for ev in _json_lines(out):
+        for key in ("thread_id", "session_id", "threadId", "sessionId"):
+            val = ev.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        for nested_key in ("thread", "session"):
+            nested = ev.get(nested_key)
+            if isinstance(nested, dict):
+                for key in ("id", "thread_id", "session_id"):
+                    val = nested.get(key)
+                    if isinstance(val, str) and val.strip():
+                        return val.strip()
+    return ""
+
+
+def _codex_error_from_events(events: list[dict], out: str) -> str:
+    errs = [str(e.get("message") or (e.get("error") or {}).get("message") or "")
+            for e in events if e.get("type") in ("error", "turn.failed")]
+    return next((m for m in reversed(errs) if m), "") or (out or "")[-300:]
+
+
+def run_codex(c: dict, prompt: str, cwd: Path, images: list[Path], cancel=None, meter=None) -> str:
+    """c["lean"]：不拉起用户 Codex 配置里的 MCP 服务（翻译时用，见 codex_lean）。
+    这些覆盖参数让 Codex 报配置错误时，去掉它们照旧再调一次。"""
+    exe = codex_path(c)
+    if not exe:
+        raise EngineError(tr("找不到 Codex 命令：{cmd}（先装好并登录 Codex CLI）", cmd=c.get("command") or "codex"))
+    c = dict(c)
+    cwd = ensure_chat_workdir(c, Path(cwd), "codex")
+    lean = codex_lean.args() if c.get("lean") else []
+    sink = c.get("_session_sink")
+
+    def capture(out: str):
+        sid = _codex_session_id(out)
+        if sid and isinstance(sink, list):
+            sink.append(sid)
+
+    def attempt(cfg: dict, prompt_text: str) -> tuple[str, str, EngineError | None]:
+        try:
+            text, out = _codex_once(exe, cfg, prompt_text, cwd, images, cancel, lean)
+        except EngineError as e:  # 配置覆盖不被认时 codex 直接退出、只写 stderr
+            if not lean or not _CONFIG_ERR.search(str(e)) or _RESUME_ERR.search(str(e)):
+                return "", "", e
+            text, out = "", str(e)
+        if not text and lean and _CONFIG_ERR.search(out or "") and not _RESUME_ERR.search(out or ""):
+            log.warning("Codex 不认关掉 MCP 的参数，照旧调用：%s", (out or "")[-300:])
+            try:
+                text, out = _codex_once(exe, cfg, prompt_text, cwd, images, cancel, [])
+            except EngineError as e:
+                return "", out, e
+        events = _json_lines(out)
+        capture(out)
+        if text:
+            return text, out, None
+        return text, out, EngineError(tr("Codex 没有给出结果：{msg}", msg=_codex_error_from_events(events, out)))
+
+    resume_attempt = bool(c.get("_chat") and not c.get("_no_session") and c.get("_session") and not c.get("_fresh_session"))
+    text, out, error = attempt(c, prompt)
+    if error is not None and resume_attempt:
+        fresh_cfg = {**c, "_session": "", "_fresh_session": True}
+        fresh_prompt = str(c.get("_fresh_prompt") or prompt)
+        text, out, error = attempt(fresh_cfg, fresh_prompt)
+    if error is not None:
+        if len(error.args) == 1 and isinstance(error.args[0], str) and error.args[0].startswith("Codex 没有给出结果"):
+            raise error
+        # Keep original error text for direct EngineError raised by _codex_once.
+        raise EngineError(str(error))
+    events = _json_lines(out)
+    if meter is not None:
+        for e in events:
+            if e.get("type") == "turn.completed":
+                meter.add(**usage.from_codex(e))
+    return text
+
+
 def _codex_once(exe: str, c: dict, prompt: str, cwd: Path, images: list[Path], cancel, extra: list[str]) -> tuple[str, str]:
     fd, last = tempfile.mkstemp(suffix=".txt", prefix="noetis-codex-")
     os.close(fd)
-    args = [exe, "exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral", "--color", "never", "--json", "-o", last]
+    chat_session = bool(c.get("_chat")) and not c.get("_no_session")
+    resume_id = str(c.get("_session") or "") if chat_session and not c.get("_fresh_session") else ""
+    if resume_id:
+        # codex exec resume 不接受 --sandbox / --color；只传帮助里确认支持的选项。
+        # 按官方用法 codex exec resume [OPTIONS] [SESSION_ID] [PROMPT]，选项必须在 SESSION_ID 前。
+        args = [exe, "exec", "resume", "--skip-git-repo-check", "--json", "-o", last]
+    else:
+        args = [exe, "exec", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never", "--json", "-o", last]
+        if not chat_session:
+            args += ["--ephemeral"]
     if c.get("model"):
         args += ["--model", c["model"]]
     for img in images:
         args += ["-i", str(img)]
-    args += list(c.get("extra_args") or [])
+    user_extra = list(c.get("extra_args") or [])
+    if resume_id:
+        filtered = []
+        skip_next = False
+        for arg in user_extra:
+            if skip_next:
+                skip_next = False
+                continue
+            if arg in ("--sandbox", "-s", "--color", "-C", "--cd", "--add-dir"):
+                skip_next = True
+                continue
+            if str(arg).startswith(("--sandbox=", "--color=", "--cd=", "--add-dir=")):
+                continue
+            filtered.append(arg)
+        user_extra = filtered
+    args += user_extra
     for field, key in (("reasoning_effort", "model_reasoning_effort"), ("service_tier", "service_tier")):
         if c.get(field):
             args += ["-c", key + "=" + json.dumps(c[field])]
@@ -236,10 +371,17 @@ def _codex_once(exe: str, c: dict, prompt: str, cwd: Path, images: list[Path], c
         args += ["-c", "features.code_mode_host=true", "-c", 'web_search="live"']
     elif extra:
         args += ["-c", "features.code_mode_host=false"]
-    args += ["-"]
+    if resume_id:
+        # resume 不传 --sandbox，用配置覆盖强制只读沙箱，避免受用户全局 config.toml 影响。
+        args += ["-c", 'sandbox_mode="read-only"', resume_id, "-"]
+    else:
+        args += ["-"]
     try:
         out = _communicate(_popen(args, cwd), prompt, int(c.get("timeout") or 1200), cancel)
-        text = Path(last).read_text(encoding="utf-8", errors="replace").strip()
+        try:
+            text = Path(last).read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            text = ""
     finally:
         Path(last).unlink(missing_ok=True)
     return text, out
