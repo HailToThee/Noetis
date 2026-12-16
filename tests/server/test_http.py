@@ -84,3 +84,55 @@ class HTTPSVerificationTest(unittest.TestCase):
         with patch.dict(os.environ, {"SSL_CERT_FILE": str(self.cert), "SSL_CERT_DIR": ""}):
             with self.assertRaises(urllib.error.URLError):
                 http.urlopen(f"https://127.0.0.1:{self.srv.server_port}", timeout=5)
+
+
+class GnomeProxyTest(unittest.TestCase):
+    SAMPLE = (
+        "org.gnome.system.proxy mode 'manual'\n"
+        "org.gnome.system.proxy use-same-proxy true\n"
+        "org.gnome.system.proxy ignore-hosts ['*zhihu.com', 'localhost', '127.*', '192.168.*']\n"
+        "org.gnome.system.proxy.http host '127.0.0.1'\n"
+        "org.gnome.system.proxy.http port 7897\n"
+        "org.gnome.system.proxy.https host '127.0.0.1'\n"
+        "org.gnome.system.proxy.https port 7897\n"
+    )
+
+    def test_parse_gnome_manual_proxy_and_ignore_hosts(self):
+        proxies, ignore = http._parse_gnome_proxies(self.SAMPLE)
+        self.assertEqual(proxies, {"http": "http://127.0.0.1:7897", "https": "http://127.0.0.1:7897"})
+        self.assertIn("*zhihu.com", ignore)
+        self.assertTrue(http._host_ignored("127.0.0.1", ignore))
+        self.assertTrue(http._host_ignored("localhost", ignore))
+        self.assertTrue(http._host_ignored("www.zhihu.com", ignore))
+        self.assertTrue(http._host_ignored("192.168.1.5", ignore))
+        self.assertFalse(http._host_ignored("arxiv.org", ignore))
+
+    def test_parse_gnome_none_mode_returns_empty(self):
+        proxies, ignore = http._parse_gnome_proxies(self.SAMPLE.replace("'manual'", "'none'"))
+        self.assertEqual(proxies, {})
+        self.assertEqual(ignore, [])
+
+    def test_urlopen_routes_external_url_via_gnome_proxy_and_skips_ignored(self):
+        gnome = ({"http": "http://127.0.0.1:7897", "https": "http://127.0.0.1:7897"}, ["*zhihu.com"])
+        with patch("urllib.request.getproxies", return_value={}), \
+             patch.object(http, "_gnome_proxies", return_value=gnome), \
+             patch("urllib.request.build_opener") as build_opener, \
+             patch("urllib.request.urlopen", return_value="direct") as direct_open:
+            build_opener.return_value.open.return_value = "proxied"
+            req = urllib.request.Request("https://arxiv.org/pdf/1802.01557")
+            self.assertEqual(http.urlopen(req, timeout=5), "proxied")
+            build_opener.assert_called_once()
+            self.assertEqual(http.urlopen("https://www.zhihu.com/", timeout=5), "direct")
+            self.assertEqual(http.urlopen("http://127.0.0.1:8766/translate", timeout=5), "direct")
+            self.assertEqual(direct_open.call_count, 2)
+
+    def test_netcheck_proxy_env_uses_gnome_system_proxies(self):
+        from noetis.engines import netcheck
+        clean_env = {k: v for k, v in os.environ.items()
+                     if k.lower() not in ("http_proxy", "https_proxy", "all_proxy", "no_proxy")}
+        with patch.dict(os.environ, clean_env, clear=True), \
+             patch.object(http, "system_proxies", return_value={"http": "http://127.0.0.1:7897", "https": "http://127.0.0.1:7897", "no": "localhost,127.0.0.1"}):
+            env = netcheck.proxy_env()
+        self.assertEqual(env["HTTPS_PROXY"], "http://127.0.0.1:7897")
+        self.assertEqual(env["HTTP_PROXY"], "http://127.0.0.1:7897")
+        self.assertIn("127.0.0.1", env["NO_PROXY"])

@@ -155,12 +155,12 @@ def cannot_continue(message: str) -> bool:
 
 
 def proxy_env() -> dict | None:
-    """Windows / macOS 的系统代理 Python 读得到，Node 写的 Claude Code 读不到；没设 HTTPS_PROXY 时替它补上。"""
+    """Windows / macOS / Linux GNOME 的系统代理 Node 读不到；没设 HTTPS_PROXY 时替它补上。"""
     if any(os.environ.get(k) for k in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")):
         return None
-    p = urllib.request.getproxies()
+    p = http.system_proxies()
     proxy = p.get("https") or p.get("http")
     if not proxy or not proxy.startswith("http"):
         return None
     return dict(os.environ, HTTPS_PROXY=proxy, HTTP_PROXY=p.get("http") or proxy,
-                NO_PROXY=os.environ.get("NO_PROXY") or "localhost,127.0.0.1,::1")
+                NO_PROXY=os.environ.get("NO_PROXY") or p.get("no") or "localhost,127.0.0.1,::1")
