@@ -66,21 +66,8 @@ API Key 只保存在本机，界面上显示为打码值；不同接口地址的
 
 ### 使用本地 CS/AI 英中模型
 
-Noetis 内置「本地 CS/AI 英中 (CPU)」引擎，用本地服务做英译中划词翻译，不需要联网或 API Key。模型权重在[百度网盘](https://pan.baidu.com/s/1aTMJmDUp-oXp7YjzpPmQzg?pwd=q25n)（提取码 `q25n`），HuggingFace 镜像待上传；代码和训练说明在 [GitHub](https://github.com/HailToThee/csai-desd-v1)。
+Noetis 内置「本地 CS/AI 英中 (CPU)」引擎，用本地服务做英译中划词翻译，不需要联网或 API Key。模型权重在[百度网盘](https://pan.baidu.com/s/1aTMJmDUp-oXp7YjzpPmQzg?pwd=q25n)（提取码 `q25n`）；代码和训练说明在 [GitHub](https://github.com/HailToThee/csai-desd-v1)。
 
-1. 安装并启动本地服务：
-
-   ```bash
-   python3 -m venv ~/.local/share/noetis-csai/venv
-   ~/.local/share/noetis-csai/venv/bin/pip install -U pip
-   ~/.local/share/noetis-csai/venv/bin/pip install "csai-desd-translator[hf] @ git+https://github.com/HailToThee/csai-desd-v1.git"
-   ~/.local/share/noetis-csai/venv/bin/csai-serve --host 127.0.0.1 --port 8766
-   ```
-
-   首次启动会自动下载模型（约 253MB）。国内网络可以加 `HF_ENDPOINT=https://hf-mirror.com`。
-
-2. 打开「设置 → 模型 → 翻译」，在「划词翻译引擎」中选择 **本地 CS/AI 英中 (CPU)**，服务地址填 `http://127.0.0.1:8766`。
-3. 选中英文段落，点「翻译」。
 
 只支持英译中；服务未启动时会提示本地翻译服务没有响应。模型权重仅限非商业研究使用，许可证和地区限制见[模型卡](https://huggingface.co/HailToThee/Noetis-CSAI-EN-ZH)。
 
