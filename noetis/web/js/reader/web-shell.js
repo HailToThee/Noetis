@@ -137,26 +137,42 @@
 
   function buildBarHtml() {
     const buttons = [];
-    const button = (action, label) => {
+    const icon = (name) => (typeof PR.icon === "function" ? PR.icon(name, "sm") : "");
+    const button = (action, content, extra = "") => {
       const index = buttons.length;
       buttons.push(action);
-      return '<button type="button" data-web-action="' + action + '" data-i="' + index + '">' + PR.esc(label) + "</button>";
+      return '<button type="button"' + extra + ' data-web-action="' + action + '" data-i="' + index + '">' + content + "</button>";
     };
+    const on = inlineEnabled();
+    const toggleTitle = on ? PR.t("浮条直接翻译：已开启（点击关闭）") : PR.t("浮条直接翻译：已关闭（点击开启）");
     let html = '<div class="web-sel" role="toolbar">' +
       '<div class="web-sel-row">' +
-      button("translate", PR.t("翻译")) +
-      button("ask", PR.t("问 AI")) +
-      button("note", PR.t("记笔记")) +
-      button("copy", PR.t("复制")) +
+      button("note", icon("note") + PR.esc(PR.t("记笔记"))) +
+      '<span class="web-sel-divider"></span>' +
+      button("translate", icon("en") + PR.esc(PR.t("翻译"))) +
+      button("ask", icon("sparkle") + PR.esc(PR.t("问 AI"))) +
+      button("copy", icon("copy") + PR.esc(PR.t("复制"))) +
+      '<span class="web-sel-divider"></span>' +
+      button(
+        "toggle-inline",
+        '<span class="web-sel-dot" aria-hidden="true"></span>' + PR.esc(PR.t("浮译")),
+        ' class="web-sel-inline-toggle' + (on ? " on" : "") + '" aria-pressed="' + String(on) + '" title="' + PR.esc(toggleTitle) + '"',
+      ) +
       "</div>";
-    if (inlineEnabled()) {
-      html += '<div class="web-sel-tr" role="status" aria-live="polite">';
-      if (barBusy) html += '<span class="web-sel-tr-text">' + PR.esc(PR.t("正在翻译…")) + "</span>";
-      else if (barError) html += '<span class="web-sel-tr-text err">' + PR.esc(PR.t("翻译失败：{msg}", { msg: barError })) + "</span>";
-      else if (barTranslation) {
-        html += '<span class="web-sel-tr-text">' + PR.esc(barTranslation) + "</span>" + button("copy-tr", PR.t("复制译文"));
-      }
-      html += "</div>";
+    if (on) {
+      const bodyText = barBusy
+        ? PR.t("正在翻译…")
+        : barError
+          ? PR.t("翻译失败：{msg}", { msg: barError })
+          : (barTranslation || PR.t("没有译文"));
+      html += '<div class="web-sel-tr">' +
+        '<div class="web-sel-tr-body' + (barError ? " err" : "") + '" role="status" aria-live="polite" aria-busy="' + String(!!barBusy) + '">' +
+        PR.esc(bodyText) + '</div>' +
+        '<div class="web-sel-tr-foot">' +
+        button("copy-tr", icon("copy") + PR.esc(PR.t("复制译文"))) +
+        button("retry-tr", PR.esc(PR.t("重译"))) +
+        button("open-tr", PR.esc(PR.t("侧栏打开"))) +
+        '</div></div>';
     }
     html += "</div>";
     barActions = buttons;
@@ -262,9 +278,30 @@
     const action = barActions[message.index];
     if (!action) return;
     const current = selection;
-    if (action === "copy-tr") { void copyText(barTranslation); return; }
+    if (action === "toggle-inline") {
+      const next = !inlineEnabled();
+      if (PR.pdfInlineTranslate?.set) PR.pdfInlineTranslate.set(next);
+      else PR.ls?.set?.("noetis-pdf-inline-translate", next);
+      if (next) void runInlineTranslation(false);
+      else {
+        inlineSeq += 1;
+        barTranslation = "";
+        barError = "";
+        barBusy = false;
+        void showBar();
+      }
+      return;
+    }
+    if (action === "retry-tr") {
+      void runInlineTranslation(true);
+      return;
+    }
+    if (action === "copy-tr") {
+      if (barTranslation) void copyText(barTranslation);
+      return;
+    }
     hideBarSoon();
-    if (action === "translate") {
+    if (action === "translate" || action === "open-tr") {
       PR.translateSelection?.({ anchor: "head", quote: current.quote, rect: current.rect, page: null,
         context: current.context, url: current.url, title: current.title });
     } else if (action === "ask") {

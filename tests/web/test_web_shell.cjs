@@ -234,34 +234,37 @@ test("web selection bar shows actions, inline translation, and routes to transla
   await flush();
   assert.equal(h.calls.bar.length, 2);
   assert.match(h.calls.bar[1].html, /已翻译的句子。/);
+  assert.match(h.calls.bar[1].html, /data-web-action="toggle-inline"/);
   assert.match(h.calls.bar[1].html, /data-web-action="copy-tr"/);
-  // copy translated text (index 4)
-  h.PR.receiveWebBarPick({ id: h.PR.pid, token: "tok1", index: 4 });
+  assert.match(h.calls.bar[1].html, /data-web-action="retry-tr"/);
+  assert.match(h.calls.bar[1].html, /data-web-action="open-tr"/);
+  // copy translated text (index 5: note, translate, ask, copy, toggle-inline, copy-tr)
+  h.PR.receiveWebBarPick({ id: h.PR.pid, token: "tok1", index: 5 });
   await flush();
   assert.deepEqual(h.calls.clipboard, ["已翻译的句子。"]);
 
-  // translation action opens the shared inspector translation pipeline
+  // translation action opens the shared inspector translation pipeline (index 1)
   h.PR.receiveWebSelection({ id: h.PR.pid, token: "tok2", scale: 1, selection });
   await flush();
-  h.PR.receiveWebBarPick({ id: h.PR.pid, token: "tok2", index: 0 });
+  h.PR.receiveWebBarPick({ id: h.PR.pid, token: "tok2", index: 1 });
   assert.equal(h.calls.translate.length, 1);
   assert.equal(h.calls.translate[0].quote, "Selected sentence.");
   assert.equal(h.calls.translate[0].context, "Surrounding context.");
 
-  // ask AI carries quote + context + url/title into chat
+  // ask AI carries quote + context + url/title into chat (index 2)
   h.PR.receiveWebSelection({ id: h.PR.pid, token: "tok3", scale: 1, selection });
   await flush();
-  h.PR.receiveWebBarPick({ id: h.PR.pid, token: "tok3", index: 1 });
+  h.PR.receiveWebBarPick({ id: h.PR.pid, token: "tok3", index: 2 });
   assert.equal(h.calls.chat.length, 1);
   assert.equal(h.calls.chat[0].quote, "Selected sentence.");
   assert.equal(h.calls.chat[0].context, "Surrounding context.");
   assert.equal(h.calls.chat[0].url, "https://example.com/a");
   assert.equal(h.calls.chat[0].title, "Web Article");
 
-  // note creation persists quote/context/url/title and opens the note editor
+  // note creation persists quote/context/url/title and opens the note editor (index 0)
   h.PR.receiveWebSelection({ id: h.PR.pid, token: "tok4", scale: 1, selection });
   await flush();
-  h.PR.receiveWebBarPick({ id: h.PR.pid, token: "tok4", index: 2 });
+  h.PR.receiveWebBarPick({ id: h.PR.pid, token: "tok4", index: 0 });
   assert.equal(h.calls.notes.length, 1);
   assert.equal(h.calls.notes[0].anchor, "head");
   assert.equal(h.calls.notes[0].kind, "note");
@@ -272,7 +275,7 @@ test("web selection bar shows actions, inline translation, and routes to transla
   assert.equal(h.calls.inspector, "notes");
   assert.equal(h.calls.editor, "n1");
 
-  // copy quote
+  // copy quote (index 3)
   h.PR.receiveWebSelection({ id: h.PR.pid, token: "tok5", scale: 1, selection });
   await flush();
   h.PR.receiveWebBarPick({ id: h.PR.pid, token: "tok5", index: 3 });
@@ -292,7 +295,7 @@ test("inline translation disabled keeps the compact bar without calling translat
   assert.equal(h.calls.fetch.length, 0);
   assert.equal(h.calls.bar.length, 1);
   assert.doesNotMatch(h.calls.bar[0].html, /正在翻译/);
-  h.PR.receiveWebBarPick({ id: h.PR.pid, token: "tok", index: 0 });
+  h.PR.receiveWebBarPick({ id: h.PR.pid, token: "tok", index: 1 });
   assert.equal(h.calls.translate.length, 1);
 });
 
