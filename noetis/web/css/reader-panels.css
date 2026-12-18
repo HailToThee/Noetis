@@ -166,6 +166,30 @@ body.pv-open .blk.pv-pair::before { background: rgba(214, 160, 40, .8); opacity:
 .st-speech .hint { font-size: 11px; }
 .st-accent, .st-voice { width: auto; height: 28px; font-size: 12px; }
 .st-voice { min-width: 0; max-width: min(220px, 100%); }
+.web-sel {
+  display: flex; flex-direction: column; gap: 4px; padding: 4px 6px; box-sizing: border-box;
+  width: max-content; max-width: min(480px, calc(100vw - 16px));
+  background: var(--surface); color: var(--ink); border: 1px solid var(--rule);
+  border-radius: 10px; box-shadow: var(--shadow-lg); font: 12.5px var(--ui);
+}
+.web-sel-row { display: flex; align-items: center; gap: 2px; }
+.web-sel button {
+  height: 30px; padding: 0 8px; border: 0; border-radius: 7px; background: none;
+  color: var(--ink-2); font: 12.5px var(--ui); cursor: pointer; white-space: nowrap;
+}
+.web-sel button:hover { background: var(--accent-soft); color: var(--ink); }
+.web-sel-tr { display: flex; gap: 8px; align-items: flex-start; border-top: 1px solid var(--rule); padding-top: 4px; flex-wrap: wrap; }
+.web-sel-tr:empty { display: none; }
+.web-sel-tr-text {
+  flex: 1; min-width: 0; max-width: 400px; max-height: 160px; overflow: auto;
+  white-space: pre-wrap; word-break: break-word;
+  font: 13px/1.7 var(--reader-zh); color: var(--ink); user-select: text;
+}
+.web-sel-tr-text.err { color: var(--danger); }
+.web-sel-measure { position: fixed; left: -9999px; top: 0; visibility: hidden; pointer-events: none; z-index: -1; }
+.web-sel-measure .web-sel { max-width: 480px; }
+#selbar > .web-sel { width: 100%; max-width: none; padding: 0; border: 0; border-radius: 0; box-shadow: none; background: transparent; }
+#selbar > .web-sel .web-sel-tr-text { max-width: none; }
 #selbar { max-width: calc(100vw - 16px); flex-wrap: wrap; }
 #pdfselbar { position: fixed; z-index: 60; display: none; align-items: center; gap: 1px; padding: 3px; border-radius: 10px; background: var(--surface); border: 1px solid var(--rule); box-shadow: var(--shadow); }
 #pdfselbar.open { display: flex; }

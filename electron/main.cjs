@@ -143,11 +143,25 @@ function startBackend() {
   return backendReady;
 }
 
-function backendJson(endpoint, token) {
+function utf8Bytes(text) {
+  if (typeof Buffer !== "undefined") return Buffer.byteLength(text, "utf8");
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+    if (code >= 0xd800 && code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) { bytes += 4; i += 1; }
+    else bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : 3;
+  }
+  return bytes;
+}
+
+function backendJson(endpoint, token, payloadBody) {
   return new Promise((resolve, reject) => {
+    const payload = token ? JSON.stringify(payloadBody === undefined ? {} : payloadBody) : null;
+    const headers = token ? { "X-Token": token, "Content-Type": "application/json", "Content-Length": utf8Bytes(payload) } : {};
     const req = http.request(new URL(endpoint, backendUrl), {
       method: token ? "POST" : "GET",
-      headers: token ? { "X-Token": token, "Content-Type": "application/json", "Content-Length": 2 } : {},
+      headers,
     }, res => {
       let body = "";
       res.setEncoding("utf8");
@@ -160,9 +174,9 @@ function backendJson(endpoint, token) {
         } catch (error) { reject(error); }
       });
     });
-    req.setTimeout(8000, () => req.destroy(new Error(isZh() ? "后端关闭超时，请稍后重试" : "Backend shutdown timed out. Try again later.")));
+    req.setTimeout(8000, () => req.destroy(new Error(isZh() ? "后端请求超时，请稍后重试" : "Backend request timed out. Try again later.")));
     req.on("error", reject);
-    req.end(token ? "{}" : undefined);
+    req.end(payload || undefined);
   });
 }
 
@@ -411,7 +425,7 @@ if (!app.requestSingleInstanceLock()) {
     openLink(deepLink.openPath(link));
   });
   app.whenReady().then(() => {
-    interactiveReader.register({ app, ipcMain, WebContentsView, session, trustedWindow, backendJson, getWindow: () => mainWindow });
+    interactiveReader.register({ app, ipcMain, WebContentsView, session, trustedWindow, backendJson, getWindow: () => mainWindow, shell });
     registerExports({ app, ipcMain, dialog, getWindow: () => mainWindow, trustedWindow });
     deepLink.register(app, process);
     registerUpdates({

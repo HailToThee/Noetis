@@ -31,19 +31,25 @@
   const focusInput = () => setTimeout(() => { const t = PR.$("#chatInput"); if (PR.chatOpen() && t) t.focus(); }, 300);
   PR.renderChat = function () { render(); load().then(() => render()); };
 
-  function addRef(anchor, quote, source = "", page = null) {
+  function addRef(anchor, quote, source = "", page = null, extra = {}) {
     quote = (quote || "").trim();
     if (!PR.blockById[anchor] && !(anchor === "head" && quote)) return false;
     if (st.refs.some((r) => r.anchor === anchor && r.quote === quote)) return false;
-    st.refs = st.refs.filter((r) => !(r.anchor === anchor && !r.quote && quote)).concat({ anchor, quote, source, page });  // 同段先引整段、再选一句：换成那句
+    const ref = { anchor, quote, source, page };
+    if (extra && typeof extra.context === "string" && extra.context.trim()) ref.context = extra.context.trim().slice(0, 2000);
+    if (extra && typeof extra.url === "string" && extra.url.trim()) ref.url = extra.url.trim().slice(0, 1000);
+    if (extra && typeof extra.title === "string" && extra.title.trim()) ref.title = extra.title.trim().slice(0, 300);
+    st.refs = st.refs.filter((r) => !(r.anchor === anchor && !r.quote && quote)).concat(ref);  // 同段先引整段、再选一句：换成那句
     return true;
   }
+  PR.selectNoteRef = addRef;
   /* 外部入口：段落操作条、选中文字（都是“加一段引用”），笔记卡片（直接问这一条） */
   PR.chatAsk = function (opts) {
     if (!PR.chatOpen()) PR.openSide("chat");
     load().then(() => {
-      if (opts.text) return send(opts.text, opts.note, [{ anchor: opts.anchor, quote: opts.quote || "", source: opts.source || "" }]);
-      const added = (opts.refs || [opts]).map(ref => addRef(ref.anchor, ref.quote, ref.source, ref.page)).some(Boolean);
+      if (opts.text) return send(opts.text, opts.note, [{ anchor: opts.anchor, quote: opts.quote || "", source: opts.source || "", page: opts.page || null,
+        context: opts.context || "", url: opts.url || "", title: opts.title || "" }]);
+      const added = (opts.refs || [opts]).map(ref => addRef(ref.anchor, ref.quote, ref.source, ref.page, ref)).some(Boolean);
       if (opts.draft) st.draft = opts.draft;
       render(); focusInput();
       if (added && st.refs.length > 1) PR.toast(PR.t("已引用 {n} 段", { n: st.refs.length }), null, 1000);
@@ -235,7 +241,8 @@
     t.model = modelId;
     t.chat_options = chatOptions;
     const sourceScope = only ? null : st.scope;
-    const user = { role: "user", library_scope: sourceScope, content: text, anchor: c ? c.anchor : null, quote: c ? c.quote : "", page: c ? c.page : null, note: noteId || null, refs, answer_style: answerStyle, images, documents: documents.map(file => ({ name: file.name })) };
+    const user = { role: "user", library_scope: sourceScope, content: text, anchor: c ? c.anchor : null, quote: c ? c.quote : "", page: c ? c.page : null, note: noteId || null, refs, answer_style: answerStyle, images, documents: documents.map(file => ({ name: file.name })),
+      ...(c?.context ? { context: c.context } : {}), ...(c?.url ? { url: c.url } : {}), ...(c?.title ? { title: c.title } : {}) };
     const msg = { role: "assistant", content: "", model: modelOf(modelId).label, answer_style: answerStyle };
     t.messages.push(user, msg);
     const ctrl = new AbortController();
@@ -248,7 +255,8 @@
     try {
       const res = await fetch("/api/p/" + PR.pid + "/chat", {
         method: "POST", signal: ctrl.signal, headers: { "Content-Type": "application/json", "X-Token": PR.token || "" },
-        body: JSON.stringify({ library_scope: sourceScope, context_scope: refs.length ? "selection" : "paper", thread: t.local ? null : t.id, text, anchor: user.anchor, quote: user.quote, page: user.page || PR.originalView?.currentPage?.() || null, refs, note: noteId || null, model: modelId, answer_style: answerStyle, chat_options: chatOptions, images, documents }),
+        body: JSON.stringify({ library_scope: sourceScope, context_scope: refs.length ? "selection" : "paper", thread: t.local ? null : t.id, text, anchor: user.anchor, quote: user.quote, page: user.page || (PR.state.paper?.meta?.source_type === "web" ? null : PR.originalView?.currentPage?.() || null), refs, note: noteId || null, model: modelId, answer_style: answerStyle, chat_options: chatOptions, images, documents,
+          ...(c?.context ? { context: c.context } : {}), ...(c?.url ? { url: c.url } : {}), ...(c?.title ? { title: c.title } : {}) }),
       });
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "HTTP " + res.status);
       const reader = res.body.getReader(), dec = new TextDecoder();

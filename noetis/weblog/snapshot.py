@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import base64
+import html
+import ipaddress
 import mimetypes
 import os
 import re
@@ -15,6 +17,7 @@ from urllib.parse import urljoin, urlparse
 from bs4 import BeautifulSoup, Comment, Tag
 
 from ..pdf import sources
+from ..app.i18n import tr
 from .cover import image_tags
 
 MAX_HTML = 8 * 1024 * 1024
@@ -41,9 +44,10 @@ def browser_path():
 
 
 def render(url: str) -> str:
+    public_url(url)
     browser = browser_path()
     if not browser:
-        raise ValueError('这个网页需要 JavaScript 加载正文。请安装 Chrome 或 Edge 后重新导入。')
+        raise ValueError(tr('这个网页需要 JavaScript 加载正文。请安装 Chrome 或 Edge 后重新导入。'))
     # Separate ephemeral profile: never read cookies or change an existing browser session.
     with tempfile.TemporaryDirectory(prefix='noetis-web-') as profile:
         try:
@@ -52,16 +56,16 @@ def render(url: str) -> str:
                                      '--dump-dom', '--timeout=25000', '--virtual-time-budget=12000', url],
                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=45)
         except subprocess.TimeoutExpired:
-            raise ValueError('网页加载超时，请稍后重试。') from None
+            raise ValueError(tr('网页加载超时，请稍后重试。')) from None
     if result.returncode or len(result.stdout) > MAX_HTML:
-        raise ValueError('无法获取网页正文，或网页过大。')
+        raise ValueError(tr('无法获取网页正文，或网页过大。'))
     return result.stdout.decode('utf-8', 'replace')
 
 
 def _read_page(url):
     data, ctype, final = sources._get(url, 'text/html,application/xhtml+xml', 30, MAX_HTML)
     if 'html' not in ctype.lower() and not data.lstrip().lower().startswith((b'<!doctype html', b'<html')):
-        raise ValueError('这个链接不是 HTML 网页。')
+        raise ValueError(tr('这个链接不是 HTML 网页。'))
     return BeautifulSoup(data, 'html.parser'), final
 
 
@@ -117,31 +121,104 @@ def _body_scope(soup):
     return soup.body or soup
 
 
+def public_address(address: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(str(address).split("%")[0])
+    except ValueError:
+        return False
+    return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast
+                or ip.is_reserved or ip.is_unspecified)
+
+
+class InvalidWebUrl(ValueError):
+    pass
+
+
+class SnapshotError(ValueError):
+    def __init__(self, message: str, *, title: str = "", url: str = "", live_url: str = ""):
+        super().__init__(message)
+        self.title = title
+        self.url = url
+        self.live_url = live_url
+
+
+def _doc_title(soup, url: str) -> str:
+    title_tag = soup.find('meta', property='og:title') or soup.find('meta', attrs={'name': 'twitter:title'})
+    title = title_tag.get('content', '') if title_tag else ''
+    title = title or (soup.title.get_text() if soup.title else '')
+    return ' '.join(str(title).split()).strip() or (urlparse(url).hostname or '')
+
+
+def public_url(value: str):
+    """Validate a public HTTP(S) URL without allowing local/private targets."""
+    parsed = urlparse((value or "").strip())
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise InvalidWebUrl(tr("网页导入只支持 HTTP / HTTPS 链接。"))
+    if not parsed.hostname or parsed.username or parsed.password:
+        raise InvalidWebUrl(tr("网页链接格式不正确。"))
+    host = parsed.hostname.lower().rstrip(".")
+    if not host or host == "localhost" or host.endswith((".localhost", ".local", ".internal", ".onion")):
+        raise InvalidWebUrl(tr("不能导入本机或内网地址。"))
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        if "." not in host:
+            raise InvalidWebUrl(tr("不能导入本机或内网地址。")) from None
+    else:
+        if not public_address(str(ip)):
+            raise InvalidWebUrl(tr("不能导入本机或内网地址。"))
+    return parsed
+
+
+def placeholder_html(url: str, title: str = "") -> str:
+    """Small safe snapshot used until the integrated browser syncs the live page."""
+    title = title or (urlparse(url).hostname or url)
+    safe_title = html.escape(title)
+    safe_url = html.escape(url, quote=True)
+    return (
+        '<!doctype html><html><head><meta charset="utf-8">'
+        f'<title>{safe_title}</title>'
+        f'<meta http-equiv="Content-Security-Policy" content="{CSP}">'
+        '<meta name="noetis-web-placeholder" content="1"></head>'
+        f'<body><article><h1>{safe_title}</h1>'
+        '<p>Web content has not been synced yet. Open this article in the '
+        f'integrated browser or <a href="{safe_url}" target="_blank" rel="noopener noreferrer">open the original page</a>.</p>'
+        '</article></body></html>'
+    )
+
+
 def fetch(url: str, *, interactive=False):
-    if urlparse(url).scheme not in ('http', 'https'):
-        raise ValueError('博客导入只支持 HTTP / HTTPS 链接。')
-    if interactive and urlparse(url).scheme != 'https':
-        raise ValueError('交互网页需要公开的 HTTPS 链接。')
+    parsed = public_url(url)
+    if interactive and parsed.scheme not in ("http", "https"):
+        raise ValueError(tr('交互网页需要公开的 HTTPS 链接。'))
     soup, original = _read_page(url)
+    public_url(original)
     final = original
     target = _space_frame(soup, original)
     if target:
+        public_url(target)
         soup, final = _read_page(target)
+        public_url(final)
         if _space_slug(final) != _space_slug(target):
-            raise ValueError('无法识别 Hugging Face Space 的正文地址。')
-    if interactive and urlparse(final).scheme != 'https':
-        raise ValueError('交互网页需要公开的 HTTPS 链接。')
-    if not _has_body_text(_body_scope(soup)) and soup.find('script'):
-        soup = BeautifulSoup(render(final), 'html.parser')
-    has_controls = soup.select_one('article input[type="range"], main input[type="range"], canvas, [role="slider"], d-figure input, article select') is not None
-    result, meta, blocks = freeze(soup, final, assets=Assets(archive=not interactive))
-    if has_controls and urlparse(final).scheme == 'https':
-        meta['interactive'] = True
-    if final != original or interactive:
-        meta.update(url=original, source=original, live_url=final)
-    if interactive:
-        meta['interactive'] = True
-    return result, meta, blocks
+            raise ValueError(tr('无法识别 Hugging Face Space 的正文地址。'))
+    if interactive and urlparse(final).scheme not in ("http", "https"):
+        raise ValueError(tr('交互网页需要公开的 HTTPS 链接。'))
+    try:
+        if not _has_body_text(_body_scope(soup)) and soup.find('script'):
+            soup = BeautifulSoup(render(final), 'html.parser')
+        has_controls = soup.select_one('article input[type="range"], main input[type="range"], canvas, [role="slider"], d-figure input, article select') is not None
+        result, meta, blocks = freeze(soup, final, assets=Assets(archive=not interactive))
+        if has_controls and urlparse(final).scheme == 'https':
+            meta['interactive'] = True
+        if final != original or interactive:
+            meta.update(url=original, source=original, live_url=final)
+        if interactive:
+            meta['interactive'] = True
+        return result, meta, blocks
+    except SnapshotError:
+        raise
+    except ValueError as error:
+        raise SnapshotError(str(error), title=_doc_title(soup, final), url=original, live_url=final) from None
 
 
 class Assets:
@@ -203,10 +280,10 @@ def freeze(soup, url, *, assets=None):
     if not soup.head:
         soup.html.insert(0, soup.new_tag('head'))
     if not soup.body:
-        raise ValueError('网页没有正文。')
+        raise ValueError(tr('网页没有正文。'))
     scope = _body_scope(soup)
     if not _has_body_text(scope):
-        raise ValueError('没有找到足够的博客正文；网页可能需要登录或无法在浏览器中加载。')
+        raise ValueError(tr('没有找到足够的博客正文；网页可能需要登录或无法在浏览器中加载。'))
     title_tag = soup.find('meta', property='og:title') or soup.find('meta', attrs={'name': 'twitter:title'})
     title = title_tag.get('content', '') if title_tag else ''
     title = title or (soup.title.get_text() if soup.title else urlparse(url).hostname)

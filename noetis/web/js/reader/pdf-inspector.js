@@ -9,6 +9,7 @@
   const saved = PR.ls.get(key, null);
   if (saved) Object.assign(state, saved);
   state.open = false;
+  state.width = Math.max(320, Math.min(560, Number(state.width) || 380));
   const tstate = PR.ls.get(tkey, null);
   if (tstate) Object.assign(state, tstate);
   if (state.auto == null) state.auto = true;
@@ -21,23 +22,47 @@
   if (PR.$("#jobState")) PR.$("#jobState").style.display = "none";
 
   const meta = () => (S.paper?.meta || {});
+  const isWeb = () => meta().source_type === "web";
   const override = () => ((S.item || {}).meta_override ||= {});
   let autoAbstract = "";
+  let infoKind = null;
   const value = (field) => {
     const m = meta();
     const o = override();
     if (o[field]) return o[field];
     const map = { title: m.title_zh || m.title_en || m.title || m.short_zh || (document.querySelector(".bar-title")?.textContent || ""), authors: Array.isArray(m.authors) ? m.authors.join(", ") : (m.authors || ""),
-      year: m.year || (m.date || "").slice(0, 4), venue: m.venue || m.journal || m.conference || "",
-      arxiv: m.arxiv || m.arxiv_id || "", doi: m.doi || m.url || "", pages: m.page_count || (m.pages || []).length || "",
-      file: m.source || (S.paper?.source_pdf || ""), abstract: m.abstract || autoAbstract || "" };
+      year: m.year || (m.date || "").slice(0, 4), date: m.date || "", venue: m.venue || m.journal || m.conference || "",
+      arxiv: m.arxiv || m.arxiv_id || "", doi: m.doi || (isWeb() ? "" : m.url) || "", url: isWeb() ? (m.live_url || m.url || "") : (m.url || ""),
+      pages: m.page_count || (m.pages || []).length || "",
+      file: m.source || (S.paper?.source_pdf || ""), abstract: m.abstract || (isWeb() ? m.abstract_en : "") || autoAbstract || "" };
     return map[field] ?? "";
   };
-  const fields = [["title", "标题"], ["authors", "作者"], ["year", "年份"], ["venue", "期刊 / 会议 / arXiv ID"], ["doi", "DOI / 链接"], ["pages", "页数"], ["file", "文件名 / 路径"]];  // i18n-ok labels go through PR.t below
+  const fields = () => isWeb()
+    ? [["title", "标题"], ["authors", "作者"], ["year", "年份"], ["venue", "站点 / 出处"], ["url", "网页链接"]]  // i18n-ok labels go through PR.t below
+    : [["title", "标题"], ["authors", "作者"], ["year", "年份"], ["venue", "期刊 / 会议 / arXiv ID"], ["doi", "DOI / 链接"], ["pages", "页数"], ["file", "文件名 / 路径"]];  // i18n-ok labels go through PR.t below
+
+  function webSyncHtml() {
+    const m = meta();
+    const synced = !!m.web_synced_at;
+    const title = synced
+      ? PR.t("已同步 {chunks} 段 · {chars} 字", { chunks: m.web_chunk_count || 0, chars: m.web_char_count || 0 })
+      : PR.t("尚未同步网页正文");
+    const url = m.web_synced_url || m.live_url || m.url || "";
+    return '<div class="info-web-sync-row"><span class="info-web-sync-state">' + PR.esc(title) + '</span></div>' +
+      (url ? '<div class="info-web-sync-url"><a href="' + PR.esc(url) + '" target="_blank" rel="noopener">' + PR.esc(url) + '</a></div>' : "") +
+      (m.web_synced_at ? '<div class="hint">' + PR.esc(PR.t("同步时间：{t}", { t: PR.shortTime ? PR.shortTime(m.web_synced_at) : m.web_synced_at })) + '</div>' : "") +
+      '<button class="btn sm line" type="button" data-info-web-sync>' + PR.esc(PR.t(synced ? "重新同步网页正文" : "同步网页正文")) + '</button>';  // i18n-ok
+  }
+
+  function renderWebSync() {
+    const box = PR.$("#pdfInspector [data-web-sync]");
+    if (box) box.innerHTML = webSyncHtml();
+  }
 
   function infoHtml() {
-    const text = fields.map(([key, label]) => '<label class="info-field"><span>' + PR.esc(PR.t(label)) + '</span><input class="input" data-info="' + key + '" value="' + PR.esc(value(key)) + '" autocomplete="off"></label>').join("");
+    const text = fields().map(([key, label]) => '<label class="info-field"><span>' + PR.esc(PR.t(label)) + '</span><input class="input" data-info="' + key + '" value="' + PR.esc(value(key)) + '" autocomplete="off"></label>').join("");
     return '<div class="info-fields">' + text + '</div>' +
+      (isWeb() ? '<div class="info-web-sync" data-web-sync>' + webSyncHtml() + '</div>' : '') +
       '<details class="info-abstract" open><summary>' + PR.t("摘要") + '</summary><textarea class="input" rows="7" data-info="abstract">' + PR.esc(value("abstract")) + '</textarea></details>' +
       '<div class="info-actions"><button class="btn sm line" data-info-copy="title">' + PR.t("复制标题") + '</button>' +
       '<button class="btn sm line" data-info-copy="bibtex">' + PR.t("复制 BibTeX") + '</button>' +
@@ -71,6 +96,7 @@
   async function fillPdfInfo() {
     const host = PR.$("#pdfInspector [data-pane='info']");
     if (!host || host.dataset.filled === "1") return;
+    if (isWeb()) { host.dataset.filled = "1"; return; }
     const doc = PR.originalView?.document?.();
     if (!doc) { setTimeout(fillPdfInfo, 700); return; }
     host.dataset.filled = "1";
@@ -192,12 +218,19 @@
   function refreshInfo() {
     const host = PR.$("#pdfInspector [data-pane='info']");
     if (!host) return;
-    for (const [field] of fields) {
+    const kind = isWeb() ? "web" : "pdf";
+    if (infoKind !== kind) {
+      host.innerHTML = infoHtml();
+      host.dataset.filled = kind === "web" ? "1" : "";
+      infoKind = kind;
+    }
+    for (const [field] of fields()) {
       const input = host.querySelector('[data-info="' + field + '"]');
       if (input && document.activeElement !== input) input.value = value(field);
     }
     const abstract = host.querySelector('[data-info="abstract"]');
     if (abstract && document.activeElement !== abstract) abstract.value = value("abstract");
+    renderWebSync();
   }
   function render() {
     const box = root();
@@ -283,6 +316,20 @@
     if (event.target.closest("[data-tp-chat]")) return PR.chatAsk?.({ anchor: "head", quote: source()?.value || "", page: state.page, source: state.page ? "P." + state.page : "" });
     const hist = event.target.closest("[data-tp-history-i]");
     if (hist) { const h = state.history?.[Number(hist.dataset.tpHistoryI)]; if (h) { source().value = h.text; result().textContent = h.translated; } }
+    const webSync = event.target.closest("[data-info-web-sync]");
+    if (webSync) {
+      if (typeof PR.syncWebContext === "function") {
+        webSync.disabled = true;
+        const previous = webSync.textContent;
+        webSync.textContent = PR.t("正在同步…");
+        Promise.resolve(PR.syncWebContext({ force: true })).catch(() => {}).finally(() => {
+          renderWebSync();
+          const next = PR.$("#pdfInspector [data-info-web-sync]");
+          if (next) { next.disabled = false; next.textContent = previous; renderWebSync(); }
+        });
+      }
+      return;
+    }
     const copy = event.target.closest("[data-info-copy]");
     if (copy) { const text = copy.dataset.infoCopy === "bibtex" ? bibtex() : copy.dataset.infoCopy === "title" ? value("title") : value("title") + " " + value("authors") + " " + value("year"); navigator.clipboard.writeText(text).then(() => PR.toast(PR.t("已复制"))); }
   });
@@ -305,6 +352,10 @@
     grip.addEventListener("pointermove", move); grip.addEventListener("pointerup", up);
   });
   PR.$("#pdfInspector [data-pane='info']").innerHTML = infoHtml();
+  infoKind = isWeb() ? "web" : "pdf";
+  PR.refreshInspectorInfo = () => { const host = PR.$("#pdfInspector [data-pane='info']"); if (host) refreshInfo(); };
+  PR.on?.("rendered", () => PR.refreshInspectorInfo());
+  PR.on?.("remote", (changed) => { if (changed?.includes?.("paper")) PR.refreshInspectorInfo(); });
   render();
   if (saved?.open) open(saved.tab, true);
 })(window.PR);

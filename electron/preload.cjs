@@ -19,6 +19,31 @@ contextBridge.exposeInMainWorld("noetisInteractive", {
   onState: callback => subscribe("noetis:interactive-state", callback),
   onLabels: callback => subscribe("noetis:label-batch", callback),
   onShortcut: callback => subscribe("noetis:interactive-shortcut", callback),
+  navigate: (id, url) => ipcRenderer.invoke("noetis:web-navigate", id, url),
+  back: (id) => ipcRenderer.invoke("noetis:web-back", id),
+  forward: (id) => ipcRenderer.invoke("noetis:web-forward", id),
+  reload: (id) => ipcRenderer.invoke("noetis:web-reload", id),
+  openExternal: (id) => ipcRenderer.invoke("noetis:web-open-external", id),
+  extractContent: (id, force) => ipcRenderer.invoke("noetis:web-extract-content", id, force === true),
+});
+
+contextBridge.exposeInMainWorld("noetisWeb", {
+  open: (id, mode) => ipcRenderer.invoke("noetis:web-open", id, mode),
+  close: id => ipcRenderer.invoke("noetis:web-close", id),
+  display: (id, rect) => ipcRenderer.invoke("noetis:web-display", id, rect),
+  navigate: (id, url) => ipcRenderer.invoke("noetis:web-navigate", id, url),
+  back: id => ipcRenderer.invoke("noetis:web-back", id),
+  forward: id => ipcRenderer.invoke("noetis:web-forward", id),
+  reload: id => ipcRenderer.invoke("noetis:web-reload", id),
+  openExternal: id => ipcRenderer.invoke("noetis:web-open-external", id),
+  extractContent: (id, force) => ipcRenderer.invoke("noetis:web-extract-content", id, force === true),
+  bar: (id, data) => ipcRenderer.invoke("noetis:web-bar", id, data),
+  hideBar: id => ipcRenderer.invoke("noetis:web-hide-bar", id),
+  onState: callback => subscribe("noetis:web-state", callback),
+  onSelection: callback => subscribe("noetis:web-selection", callback),
+  onExtracted: callback => subscribe("noetis:web-extracted", callback),
+  onSynced: callback => subscribe("noetis:web-synced", callback),
+  onBarPick: callback => subscribe("noetis:web-bar-pick", callback),
 });
 
 contextBridge.exposeInMainWorld("noetisDesktop", {
@@ -37,6 +62,12 @@ contextBridge.exposeInMainWorld("noetisDesktop", {
   updateState: () => ipcRenderer.invoke("noetis:update-state"),
   downloadUpdate: () => ipcRenderer.invoke("noetis:update-download"),
   installUpdate: () => ipcRenderer.invoke("noetis:update-install"),
+  navigate: (id, url) => ipcRenderer.invoke("noetis:web-navigate", id, url),
+  back: (id) => ipcRenderer.invoke("noetis:web-back", id),
+  forward: (id) => ipcRenderer.invoke("noetis:web-forward", id),
+  reload: (id) => ipcRenderer.invoke("noetis:web-reload", id),
+  openExternal: (id) => ipcRenderer.invoke("noetis:web-open-external", id),
+  extractContent: (id, force) => ipcRenderer.invoke("noetis:web-extract-content", id, force === true),
   onUpdateState: (callback) => {
     const listener = (_event, state) => callback(state);
     ipcRenderer.on("noetis:update-state", listener);

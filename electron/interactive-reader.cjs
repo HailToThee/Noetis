@@ -1,6 +1,6 @@
 const path = require('node:path');
 const archive = require('./interactive-archive.cjs');
-const { createHash } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { webUrl, isolateSession } = require('./interactive-network.cjs');
 
 function translations(paper) {
@@ -35,11 +35,34 @@ function fitBounds(bounds, size, zoom) {
   return width > 0 && height > 0 ? { x, y, width, height } : null;
 }
 
-function register({ app, ipcMain, WebContentsView, session, trustedWindow, backendJson, getWindow }) {
+function navigationHistory(contents) {
+  return contents.navigationHistory || null;
+}
+
+function canGoBack(contents) {
+  try {
+    const history = navigationHistory(contents);
+    if (history && typeof history.canGoBack === 'function') return history.canGoBack() === true;
+    if (typeof contents.canGoBack === 'function') return contents.canGoBack() === true;
+  } catch { /* Navigation history may not be ready yet. */ }
+  return false;
+}
+
+function canGoForward(contents) {
+  try {
+    const history = navigationHistory(contents);
+    if (history && typeof history.canGoForward === 'function') return history.canGoForward() === true;
+    if (typeof contents.canGoForward === 'function') return contents.canGoForward() === true;
+  } catch { /* Navigation history may not be ready yet. */ }
+  return false;
+}
+
+function register({ app, ipcMain, WebContentsView, session, trustedWindow, backendJson, getWindow, shell }) {
   const entries = new Map();
   const guestSessions = new Map();
   const toolbar = require("./selection-overlay.cjs")({WebContentsView, ipcMain, getWindow});
   let active, bounds;
+  let backendToken = "";
 
   function send(entry) {
     if (entries.get(entry.id) !== entry || entry.window.isDestroyed()) return;
@@ -51,6 +74,41 @@ function register({ app, ipcMain, WebContentsView, session, trustedWindow, backe
     }
   }
 
+  function webState(entry) {
+    const contents = entry?.contents;
+    if (!contents || (typeof contents.isDestroyed === 'function' && contents.isDestroyed())) return null;
+    let url = '', title = '';
+    try { url = typeof contents.getURL === 'function' ? contents.getURL() : ''; } catch {}
+    try { title = typeof contents.getTitle === 'function' ? contents.getTitle() : ''; } catch {}
+    if (!url && entry.url) url = entry.url.href;
+    if (!title && entry.titleFallback) title = entry.titleFallback;
+    return {
+      url,
+      title,
+      canGoBack: canGoBack(contents),
+      canGoForward: canGoForward(contents),
+      loading: typeof contents.isLoading === 'function' ? contents.isLoading() === true : !!entry.loading,
+      ready: !!entry.ready,
+      error: !!entry.error,
+    };
+  }
+
+  function broadcastState(entry) {
+    if (!entry || entries.get(entry.id) !== entry || !entry.window || entry.window.isDestroyed()) return;
+    const state = webState(entry);
+    if (!state) return;
+    const sender = entry.window.webContents;
+    if (typeof sender.isDestroyed === 'function' && sender.isDestroyed()) return;
+    sender.send('noetis:web-state', { id: entry.id, ...state });
+  }
+
+  function matchesSource(entry, raw) {
+    try {
+      const current = new URL(raw), source = entry.sourceUrl;
+      return current.origin === source.origin && current.pathname === source.pathname;
+    } catch { return false; }
+  }
+
   function show() {
     const window = getWindow();
     if (!window || window.isDestroyed()) return;
@@ -58,7 +116,9 @@ function register({ app, ipcMain, WebContentsView, session, trustedWindow, backe
     const rect = fitBounds(bounds, { width, height }, window.webContents.getZoomFactor());
     for (const entry of entries.values()) {
       if (!entry.view) continue;
-      const visible = Boolean(entry.id === active && rect && entry.ready && !entry.error && window.isVisible() && !window.isMinimized());
+      const windowVisible = typeof window.isVisible !== 'function' || window.isVisible();
+      const minimized = typeof window.isMinimized === 'function' && window.isMinimized();
+      const visible = Boolean(entry.id === active && rect && entry.ready && !entry.error && windowVisible && !minimized);
       if (entry.id === active && rect && (!entry.rect || Object.keys(rect).some(key => rect[key] !== entry.rect[key]))) {
         entry.view.setBounds(rect);
         entry.rect = rect;
@@ -66,21 +126,26 @@ function register({ app, ipcMain, WebContentsView, session, trustedWindow, backe
       if (visible === entry.visible) continue;
       entry.visible = visible;
       entry.view.setVisible(visible);
-      if (!visible && entry.selectionToken) { toolbar.hide(); entry.selectionToken = null; }
-      if (entry.ready && !entry.contents.isDestroyed()) entry.contents.send('noetis:interactive-visibility', visible);
+      if (!visible && (entry.selectionToken || entry.webBarShown)) {
+        toolbar.hide();
+        entry.selectionToken = null;
+        entry.webBarShown = false;
+      }
+      if (entry.ready && entry.contents && !entry.contents.isDestroyed()) entry.contents.send('noetis:interactive-visibility', visible);
     }
   }
 
   function close(id) {
     const entry = entries.get(id);
     if (!entry) return;
-    if (entry.selectionToken) toolbar.hide();
+    if (entry.selectionToken || entry.webBarShown) toolbar.hide();
     entries.delete(id);
     entry.abort.abort();
     clearInterval(entry.timer);
     clearTimeout(entry.archiveTimer);
-    if (entry.offlineSession && !entry.contents?.isDestroyed()) {
-      entry.contents?.once('destroyed', () => entry.offlineSession.protocol.unhandle('https'));
+    clearTimeout(entry.extractTimer);
+    if (entry.offlineSession && entry.contents && !entry.contents.isDestroyed()) {
+      entry.contents.once('destroyed', () => entry.offlineSession.protocol.unhandle('https'));
     }
     if (entry.view && !entry.window.isDestroyed()) entry.window.contentView.removeChildView(entry.view);
     if (entry.contents && !entry.contents.isDestroyed()) entry.contents.close();
@@ -106,8 +171,8 @@ function register({ app, ipcMain, WebContentsView, session, trustedWindow, backe
 
   function apply(entry) {
     if (!entry.ready || !entry.contents || entry.contents.isDestroyed()) return;
-    const current = webUrl(entry.contents.getURL());
-    if (!current || current.origin !== entry.url.origin || current.pathname !== entry.url.pathname) return;
+    const current = entry.contents.getURL();
+    if (!matchesSource(entry, current)) return;
     entry.contents.send('noetis:interactive-text', entry.pairs, entry.supplemental, entry.runs);
     entry.contents.send('noetis:interactive-language', entry.translated);
   }
@@ -137,35 +202,122 @@ function register({ app, ipcMain, WebContentsView, session, trustedWindow, backe
     finally { entry.refreshing = false; }
   }
 
-  ipcMain.handle('noetis:interactive-open', async (event, id, mode) => {
-    trustedWindow(event);
-    if (typeof id !== 'string' || !/^[a-f0-9]{12}$/.test(id)) throw new Error('Invalid article ID');
-    if (entries.has(id)) return send(entries.get(id));
+  async function ensureBackendToken() {
+    if (backendToken) return backendToken;
+    const info = await backendJson('/api/library');
+    if (typeof info?.token === 'string') backendToken = info.token;
+    return backendToken;
+  }
+
+  async function uploadWebContext(entry, payload) {
+    const token = await ensureBackendToken();
+    if (!token) throw new Error('Backend token unavailable');
+    return backendJson(`${entry.api}/web-context`, token, {
+      url: payload.url,
+      title: payload.title,
+      description: payload.description || '',
+      text: payload.text,
+    });
+  }
+
+  async function extractEntry(entry, { force = false, auto = false } = {}) {
+    const contents = entry.contents;
+    if (!contents || contents.isDestroyed()) throw new Error('Page is not open');
+    let raw;
+    if (typeof contents.executeJavaScriptInIsolatedWorld === 'function') {
+      raw = await contents.executeJavaScriptInIsolatedWorld(999, [{
+        code: 'globalThis.noetisExtractWebPage ? globalThis.noetisExtractWebPage() : null',
+      }]);
+    } else if (typeof contents.executeJavaScript === 'function') {
+      raw = await contents.executeJavaScript('globalThis.noetisExtractWebPage ? globalThis.noetisExtractWebPage() : null');
+    }
+    if (!raw || typeof raw.text !== 'string' || !raw.text.trim()) {
+      throw new Error('No readable article text');
+    }
+    const url = typeof raw.url === 'string' && raw.url ? raw.url : contents.getURL();
+    const title = typeof raw.title === 'string' ? raw.title : (typeof contents.getTitle === 'function' ? contents.getTitle() : '');
+    const description = typeof raw.description === 'string' ? raw.description : '';
+    const hash = createHash('sha256').update(url + '\0' + raw.text).digest('hex');
+    const result = {
+      ok: true,
+      url,
+      title,
+      description,
+      text: raw.text,
+      chars: raw.text.length,
+      bytes: Buffer.byteLength(raw.text, 'utf8'),
+      hash,
+      changed: entry.lastUploadHash !== hash,
+      deduped: false,
+    };
+    if (!force && entry.lastUploadHash === hash) {
+      result.deduped = true;
+      result.synced = entry.lastSync || null;
+      return result;
+    }
+    try {
+      const synced = await uploadWebContext(entry, { url, title, description, text: raw.text });
+      entry.lastUploadHash = hash;
+      entry.lastSync = synced;
+      result.synced = synced;
+      if (entry.window && !entry.window.isDestroyed()) {
+        entry.window.webContents.send('noetis:web-synced', { id: entry.id, ...synced });
+      }
+    } catch (error) {
+      result.syncError = error.message;
+      if (!auto) throw error;
+    }
+    return result;
+  }
+
+  function scheduleExtract(entry) {
+    clearTimeout(entry.extractTimer);
+    entry.extractTimer = setTimeout(() => {
+      entry.extractTimer = null;
+      if (entries.get(entry.id) !== entry || !entry.contents || entry.contents.isDestroyed()) return;
+      void extractEntry(entry, { auto: true }).catch(() => {});
+    }, 700);
+  }
+
+  async function openEntry(id, mode, webMode) {
+    if (entries.has(id)) {
+      const entry = entries.get(id);
+      if (webMode) entry.webMode = true;
+      send(entry);
+      return entry;
+    }
     const window = getWindow();
     bind(window);
-    const entry = { id, window, api: `/api/p/${id}`, pairs: [], ready: false, translated: true, visible: false,
-      abort: new AbortController(), urls: new Map(), dir: path.join(app.getPath('userData'), 'OfflineWeb', id) };
+    const entry = {
+      id, window, api: `/api/p/${id}`, pairs: [], ready: false, translated: true, visible: false,
+      abort: new AbortController(), urls: new Map(), dir: path.join(app.getPath('userData'), 'OfflineWeb', id),
+      webMode: !!webMode, selectionToken: null, webSelectionToken: null, webBarShown: false,
+      lastUploadHash: "", lastSync: null, loading: false,
+    };
     entries.set(id, entry);
     try {
       const { data: paper, version } = await backendJson(`${entry.api}/part/paper`);
-      if (entries.get(id) !== entry || window.isDestroyed()) return;
+      if (entries.get(id) !== entry || window.isDestroyed()) return entry;
       const url = webUrl(paper?.meta?.live_url || paper?.meta?.interactive_url || paper?.meta?.url);
-      if (paper?.meta?.source_type !== 'web' || !url) throw new Error('This article needs a public HTTPS URL');
+      if (paper?.meta?.source_type !== 'web' || !url) throw new Error('This article needs a public URL');
       const initialUrl = url.href;
-      url.hash = ''; // 资源清单按文档地址索引，忽略页内定位锚点。
-      entry.url = url;
+      const archiveUrl = new URL(url.href);
+      archiveUrl.hash = '';
+      entry.sourceUrl = new URL(url.href);
+      entry.url = archiveUrl;
       entry.pairs = translations(paper);
       entry.runs = selectionRuns(paper);
       entry.supplemental = Object.keys(paper.web_visible?.[paper.meta?.target || 'zh'] || {});
       entry.paperVersion = version;
-      // 按站点来源隔离浏览器缓存，重启后仍可复用。
-      const index = await archive.read(entry.dir, url.href);
-      if (entries.get(id) !== entry) return;
+      entry.titleFallback = String(paper.meta?.title_en || paper.meta?.title_zh || '');
+      // Per-site browser session; isolated from the user's normal browser.
+      const index = await archive.read(entry.dir, archiveUrl.href);
+      if (entries.get(id) !== entry) return entry;
       entry.hasArchive = !!index;
       entry.offline = !!index && mode !== 'online';
       let guest = guestSessions.get(url.origin);
       if (entry.offline) {
-        guest = session.fromPartition('noetis-local-' + require('node:crypto').randomUUID());
+        guest = session.fromPartition('noetis-local-' + randomUUID());
         entry.offlineSession = guest;
         isolateSession(guest, url, index);
         archive.replay(guest, entry.dir, index, () => {
@@ -184,67 +336,134 @@ function register({ app, ipcMain, WebContentsView, session, trustedWindow, backe
         guest.webRequest.onBeforeRedirect(record);
         guestSessions.set(url.origin, guest);
       }
-      if (!guest.getPreloadScripts().some(s => s.filePath === path.join(__dirname,'interactive-labels.cjs'))) {
-        for (const file of ['interactive-canvas.cjs','interactive-labels.cjs']) guest.registerPreloadScript({type:'frame',filePath:path.join(__dirname,file)});
+      const preloadList = typeof guest.getPreloadScripts === 'function' ? guest.getPreloadScripts() : [];
+      if (typeof guest.registerPreloadScript === 'function' &&
+          !preloadList.some(s => s.filePath === path.join(__dirname, 'interactive-labels.cjs'))) {
+        for (const file of ['interactive-canvas.cjs', 'interactive-labels.cjs']) {
+          guest.registerPreloadScript({ type: 'frame', filePath: path.join(__dirname, file) });
+        }
       }
-      const view = new WebContentsView({ webPreferences: { session: guest, contextIsolation: true,
-        nodeIntegration: false, sandbox: true, preload: path.join(__dirname, 'interactive-page.js') } });
+      const view = new WebContentsView({ webPreferences: {
+        session: guest, contextIsolation: true, nodeIntegration: false, sandbox: true,
+        preload: path.join(__dirname, 'interactive-page.js'),
+      } });
       const contents = view.webContents;
       Object.assign(entry, { view, contents });
       view.setVisible(false);
       window.contentView.addChildView(view);
-      // 让响应式网页在首次排版时就使用实际阅读宽度。
       show();
       if (id === active) toolbar.warm(window);
-      const samePage = raw => {
-        const next = webUrl(raw);
-        return next && next.origin === url.origin && next.pathname === url.pathname;
-      };
-      contents.setWindowOpenHandler(() => ({ action: 'deny' }));
-      contents.on('will-navigate', details => { if (!samePage(details.url)) details.preventDefault(); });
-      contents.on('will-redirect', details => { if (details.isMainFrame && !samePage(details.url)) details.preventDefault(); });
+
+      contents.setWindowOpenHandler(({ url: target }) => {
+        const next = webUrl(target);
+        if (next) void contents.loadURL(next.href).catch(() => {});
+        return { action: 'deny' };
+      });
+      contents.on('will-navigate', details => {
+        if (!webUrl(details.url)) details.preventDefault();
+      });
+      contents.on('will-redirect', details => {
+        if (details.isMainFrame !== false && !webUrl(details.url)) details.preventDefault();
+      });
       contents.on('will-attach-webview', event => event.preventDefault());
-      contents.ipc.on('noetis:label-batch',(event,texts) => {
-        if (!entry.visible || active!==id || !entry.translated || event.senderFrame!==contents.mainFrame || !samePage(contents.getURL())) return;
-        if (!Array.isArray(texts) || texts.length>96 || texts.some(t=>typeof t!=='string'||t.length>1500) || texts.join('').length>12000) return;
-        window.webContents.send('noetis:label-batch',{id,texts});
+      contents.ipc.on('noetis:label-batch', (event, texts) => {
+        if (entry.webMode || !entry.visible || active !== id || !entry.translated || event.senderFrame !== contents.mainFrame || !matchesSource(entry, contents.getURL())) return;
+        if (!Array.isArray(texts) || texts.length > 96 || texts.some(t => typeof t !== 'string' || t.length > 1500) || texts.join('').length > 12000) return;
+        window.webContents.send('noetis:label-batch', { id, texts });
       });
       contents.ipc.on('noetis:guest-selection', (event, selection) => {
-        if (!entry.visible || active !== id || event.senderFrame !== contents.mainFrame || !samePage(contents.getURL())) return;
+        if (entry.webMode || !entry.visible || active !== id || event.senderFrame !== contents.mainFrame || !matchesSource(entry, contents.getURL())) return;
         toolbar.hide();
-        entry.selectionToken = selection ? require('node:crypto').randomUUID() : null;
-        window.webContents.send('noetis:reader-selection', {id, token:entry.selectionToken, selection,
-          scale:contents.getZoomFactor() / window.webContents.getZoomFactor()});
+        entry.selectionToken = selection ? randomUUID() : null;
+        window.webContents.send('noetis:reader-selection', { id, token: entry.selectionToken, selection,
+          scale: contents.getZoomFactor() / window.webContents.getZoomFactor() });
+      });
+      contents.ipc.on('noetis:web-selection', (event, raw) => {
+        if (!entry.visible || active !== id || event.senderFrame !== contents.mainFrame) return;
+        let selection = null;
+        if (raw && typeof raw === 'object' && typeof raw.quote === 'string' && raw.quote.trim()) {
+          if (raw.quote.length > 24000) return;
+          const rect = raw.rect && typeof raw.rect === 'object' ? raw.rect : null;
+          if (!rect || !['x', 'y', 'width', 'height'].every(key => Number.isFinite(rect[key]))) return;
+          selection = {
+            quote: raw.quote.slice(0, 24000),
+            context: typeof raw.context === 'string' ? raw.context.slice(0, 4000) : '',
+            rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+            url: typeof raw.url === 'string' ? raw.url.slice(0, 2048) : contents.getURL(),
+            title: typeof raw.title === 'string' ? raw.title.slice(0, 500) : contents.getTitle(),
+          };
+        }
+        entry.webSelectionToken = selection ? randomUUID() : null;
+        if (!selection) {
+          toolbar.hide();
+          entry.webBarShown = false;
+        }
+        const scale = contents.getZoomFactor() / (window.webContents.getZoomFactor() || 1);
+        window.webContents.send('noetis:web-selection', {
+          id, token: entry.webSelectionToken, selection, scale,
+        });
       });
       contents.on('dom-ready', () => {
-        if (!samePage(contents.getURL())) return;
         const colors = {yellow:'#f8e6a1',green:'#c8e3b5',blue:'#bedcf2',pink:'#f2c8d9'};
-        void contents.insertCSS(Object.entries(colors).map(([c,v]) =>
-          '::highlight(er-'+c+'){background-color:'+v+';color:#171717}::highlight(er-'+c+'-u){text-decoration:underline '+v+' 2px}').join('')).catch(() => {});
+        if (typeof contents.insertCSS === 'function') {
+          void contents.insertCSS(Object.entries(colors).map(([c,v]) =>
+            '::highlight(er-'+c+'){background-color:'+v+';color:#171717}::highlight(er-'+c+'-u){text-decoration:underline '+v+' 2px}').join('')).catch(() => {});
+        }
         entry.ready = true;
         entry.error = undefined;
         show();
-        contents.send('noetis:interactive-visibility', entry.visible);
-        apply(entry);
-        contents.send('noetis:selection-marks', entry.marks || []);
+        if (matchesSource(entry, contents.getURL())) {
+          contents.send('noetis:interactive-visibility', entry.visible);
+          apply(entry);
+          contents.send('noetis:selection-marks', entry.marks || []);
+        }
         send(entry);
+        broadcastState(entry);
       });
       const failed = () => {
         entry.ready = false;
         entry.error = true;
         show();
         send(entry);
+        broadcastState(entry);
       };
+      contents.on('did-start-loading', () => {
+        entry.loading = true;
+        broadcastState(entry);
+      });
+      contents.on('did-stop-loading', () => {
+        entry.loading = false;
+        broadcastState(entry);
+      });
+      contents.on('did-navigate', (_event, url) => {
+        entry.ready = true;
+        entry.error = undefined;
+        broadcastState(entry);
+      });
+      contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+        if (isMainFrame === false) return;
+        broadcastState(entry);
+        scheduleExtract(entry);
+      });
+      contents.on('page-title-updated', () => broadcastState(entry));
       contents.on('did-finish-load', () => {
         clearTimeout(entry.archiveTimer);
-        if (entry.hasArchive || entry.offline) return;
+        broadcastState(entry);
+        scheduleExtract(entry);
+        if (entry.hasArchive || entry.offline || !matchesSource(entry, contents.getURL())) return;
         entry.archiveTimer = setTimeout(() => {
           if (entry.visible && ![...entries.values()].some(other => other.saving)) {
             void saveArchive(entry).catch(() => {});
           }
         }, 5000);
       });
-      contents.on('render-process-gone', failed);
+      contents.on('render-process-gone', () => {
+        failed();
+        if (!window.isDestroyed() && entry.view) window.contentView.removeChildView(entry.view);
+        entry.view = null;
+        entry.abort.abort();
+        if (!contents.isDestroyed()) contents.close();
+      });
       contents.on('unresponsive', () => {
         failed();
         if (!window.isDestroyed() && entry.view) window.contentView.removeChildView(entry.view);
@@ -252,7 +471,9 @@ function register({ app, ipcMain, WebContentsView, session, trustedWindow, backe
         entry.abort.abort();
         if (!contents.isDestroyed()) contents.close();
       });
-      contents.on('did-fail-load', (_event, code, _message, _url, main) => { if (main && code !== -3) failed(); });
+      contents.on('did-fail-load', (_event, code, _message, _url, main) => {
+        if (main && code !== -3) failed();
+      });
       contents.on('before-input-event', (event, input) => {
         if (input.type !== 'keyDown') return;
         if (entry.visible && active === id && entry.selectionToken && !input.control && !input.meta && !input.alt) {
@@ -268,25 +489,156 @@ function register({ app, ipcMain, WebContentsView, session, trustedWindow, backe
         event.preventDefault();
         window.webContents.send('noetis:interactive-shortcut', { key: input.key, ctrlKey: true, shiftKey: input.shift });
       });
-      entry.timer = setInterval(() => { if (entry.visible) void refresh(entry); }, 2300);
-      void refresh(entry);
+      if (!entry.webMode) {
+        entry.timer = setInterval(() => { if (entry.visible) void refresh(entry); }, 2300);
+        void refresh(entry);
+      }
       contents.loadURL(initialUrl).catch(() => { if (!entry.ready) failed(); });
+      return entry;
     } catch (error) {
       if (entries.get(id) === entry) close(id);
       throw error;
     }
+  }
+
+  function requireEntry(id) {
+    const entry = entries.get(id);
+    if (!entry || !entry.contents || entry.contents.isDestroyed()) throw new Error('Page is not open');
+    return entry;
+  }
+
+  ipcMain.handle('noetis:interactive-open', async (event, id, mode) => {
+    trustedWindow(event);
+    if (typeof id !== 'string' || !/^[a-f0-9]{12}$/.test(id)) throw new Error('Invalid article ID');
+    if (entries.has(id)) return send(entries.get(id));
+    const entry = await openEntry(id, mode, false);
+    send(entry);
   });
+
+  ipcMain.handle('noetis:web-open', async (event, id, mode) => {
+    trustedWindow(event);
+    if (typeof id !== 'string' || !/^[a-f0-9]{12}$/.test(id)) throw new Error('Invalid article ID');
+    const entry = await openEntry(id, mode || 'online', true);
+    send(entry);
+    return webState(entry);
+  });
+
+  function setDisplay(id, rect) {
+    active = typeof id === 'string' && /^[a-f0-9]{12}$/.test(id) ? id : undefined;
+    bounds = rect && ['x', 'y', 'width', 'height'].every(key => Number.isFinite(rect[key])) ? rect : undefined;
+    show();
+    if (entries.has(active)) {
+      const entry = entries.get(active);
+      if (!entry.webMode) void refresh(entry);
+      broadcastState(entry);
+    }
+  }
+
   ipcMain.handle('noetis:interactive-display', (event, id, rect) => {
     trustedWindow(event);
-    active = typeof id === 'string' && /^[a-f0-9]{12}$/.test(id) ? id : undefined;
-    bounds = rect;
-    show();
-    if (entries.has(active)) void refresh(entries.get(active));
+    setDisplay(id, rect);
   });
+
+  ipcMain.handle('noetis:web-display', (event, id, rect) => {
+    trustedWindow(event);
+    setDisplay(id, rect);
+  });
+
+  ipcMain.handle('noetis:web-navigate', async (event, id, raw) => {
+    trustedWindow(event);
+    const entry = requireEntry(id);
+    let value = typeof raw === 'string' ? raw.trim() : '';
+    if (value && !/^[a-z][a-z0-9+.-]*:/i.test(value)) value = 'https://' + value;
+    const target = webUrl(value);
+    if (!target) throw new Error('Only public http/https pages can be opened');
+    await entry.contents.loadURL(target.href);
+    broadcastState(entry);
+    return webState(entry);
+  });
+
+  ipcMain.handle('noetis:web-back', async (event, id) => {
+    trustedWindow(event);
+    const entry = requireEntry(id);
+    const history = navigationHistory(entry.contents);
+    if (history && typeof history.canGoBack === 'function' && history.canGoBack()) {
+      history.goBack();
+    } else if (typeof entry.contents.goBack === 'function' && canGoBack(entry.contents)) {
+      entry.contents.goBack();
+    }
+    broadcastState(entry);
+    return webState(entry);
+  });
+
+  ipcMain.handle('noetis:web-forward', async (event, id) => {
+    trustedWindow(event);
+    const entry = requireEntry(id);
+    const history = navigationHistory(entry.contents);
+    if (history && typeof history.canGoForward === 'function' && history.canGoForward()) {
+      history.goForward();
+    } else if (typeof entry.contents.goForward === 'function' && canGoForward(entry.contents)) {
+      entry.contents.goForward();
+    }
+    broadcastState(entry);
+    return webState(entry);
+  });
+
+  ipcMain.handle('noetis:web-reload', (event, id) => {
+    trustedWindow(event);
+    const entry = requireEntry(id);
+    if (typeof entry.contents.reload === 'function') entry.contents.reload();
+    broadcastState(entry);
+    return webState(entry);
+  });
+
+  ipcMain.handle('noetis:web-open-external', async (event, id) => {
+    trustedWindow(event);
+    const entry = requireEntry(id);
+    const target = webUrl(entry.contents.getURL());
+    if (!target) throw new Error('No public page to open');
+    const opener = shell || require('electron').shell;
+    await opener.openExternal(target.href);
+    return true;
+  });
+
+  ipcMain.handle('noetis:web-extract-content', async (event, id, force) => {
+    trustedWindow(event);
+    const entry = requireEntry(id);
+    return extractEntry(entry, { force: force === true });
+  });
+
+  ipcMain.handle('noetis:web-bar', async (event, id, data) => {
+    trustedWindow(event);
+    const entry = entries.get(id);
+    if (!entry || !entry.visible || active !== id || !data || typeof data !== 'object') return false;
+    if (!data.token || data.token !== entry.webSelectionToken) return false;
+    const rect = data.rect;
+    if (!rect || !['x', 'y', 'width', 'height'].every(key => Number.isFinite(rect[key])) ||
+        rect.width < 1 || rect.height < 1 || typeof data.html !== 'string' || data.html.length > 96000) return false;
+    entry.webBarShown = true;
+    await toolbar.show(entry.window, {
+      id, token: data.token, channel: 'noetis:web-bar-pick', rect,
+      html: data.html, theme: typeof data.theme === 'string' ? data.theme : 'light',
+    });
+    return true;
+  });
+
+  ipcMain.handle('noetis:web-hide-bar', (event, id) => {
+    trustedWindow(event);
+    const entry = entries.get(id);
+    if (entry) entry.webBarShown = false;
+    toolbar.hide();
+    return true;
+  });
+
+  ipcMain.handle('noetis:web-close', (event, id) => {
+    trustedWindow(event);
+    close(id);
+  });
+
   function current(event, id) {
     trustedWindow(event);
     const entry = entries.get(id);
-    if (!entry?.ready || !entry.visible || entry.contents.isDestroyed()) throw new Error('Page is not visible');
+    if (!entry?.ready || !entry.visible || !entry.contents || entry.contents.isDestroyed()) throw new Error('Page is not visible');
     return entry;
   }
   ipcMain.handle('noetis:reader-selection', async (event, id, command, data) => {
@@ -319,6 +671,9 @@ function register({ app, ipcMain, WebContentsView, session, trustedWindow, backe
     return entry.contents.executeJavaScriptInIsolatedWorld(999, [{code:'globalThis.noetisVisibleTexts()'}]);
   });
   function saveArchive(entry) {
+    if (!entry.contents || entry.contents.isDestroyed() || !matchesSource(entry, entry.contents.getURL())) {
+      return Promise.reject(new Error('Only the original article can be archived'));
+    }
     if (!entry.saving) {
       entry.saving = archive.save(entry).then(result => {
         entry.hasArchive = true;
@@ -339,7 +694,7 @@ function register({ app, ipcMain, WebContentsView, session, trustedWindow, backe
     const entry = entries.get(id);
     if (!entry) return;
     entry.translated = ['original-first', 'translation-first'].includes(translated) ? translated : translated === true;
-    if (entry.ready && !entry.contents.isDestroyed()) entry.contents.send('noetis:interactive-language', entry.translated);
+    if (entry.ready && entry.contents && !entry.contents.isDestroyed()) entry.contents.send('noetis:interactive-language', entry.translated);
   });
 }
 

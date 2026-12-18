@@ -437,4 +437,353 @@
     });
     observePage();
   }, { once: true });
+
+  // ---------- Integrated browser: selection + article DOM extraction ----------
+  const webNoiseTags = new Set(['script','style','noscript','template','iframe','object','embed','canvas','svg','nav','footer','aside','form','button','input','textarea','select','option','dialog','link','meta','base']);
+  const webNoiseRoles = new Set(['navigation','banner','contentinfo','complementary','dialog','menu','menubar','toolbar','search','alert']);
+  const webBlockTags = new Set(['address','article','aside','blockquote','dd','details','div','dl','dt','fieldset','figcaption','figure','footer','form','h1','h2','h3','h4','h5','h6','header','hr','li','main','nav','ol','p','pre','section','table','tbody','td','tfoot','th','thead','tr','ul']);
+  const webCleanInline = value => String(value || '').replace(/\u00a0/g, ' ')
+    .replace(/[ \t\f\v]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{2,}/g, '\n').trim();
+
+  function webTag(el) { return (el && el.tagName || '').toLowerCase(); }
+  function webStyleHidden(el) {
+    const style = el.getAttribute('style') || '';
+    if (/display\s*:\s*none|visibility\s*:\s*(hidden|collapse)/i.test(style)) return true;
+    try {
+      const computed = getComputedStyle(el);
+      if (computed.display === 'none' || computed.visibility === 'hidden' ||
+          computed.visibility === 'collapse' || Number(computed.opacity) === 0) return true;
+    } catch {}
+    return false;
+  }
+  function webHidden(el) {
+    if (!el || el.nodeType !== 1) return true;
+    if (el.hidden || el.getAttribute('aria-hidden') === 'true' || webStyleHidden(el)) return true;
+    const tag = webTag(el);
+    if (webNoiseTags.has(tag)) return true;
+    if (webNoiseRoles.has(String(el.getAttribute('role') || '').toLowerCase())) return true;
+    return false;
+  }
+  function webVisible(el) {
+    for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
+      if (webHidden(node)) return false;
+    }
+    return true;
+  }
+  function webIsMath(el) {
+    if (!el || el.nodeType !== 1) return null;
+    const tag = webTag(el);
+    const classes = String(el.getAttribute('class') || '').split(/\s+/);
+    if (classes.includes('katex-display')) return { display: true };
+    if (classes.includes('katex')) return { display: false };
+    if (tag === 'mjx-container') {
+      const display = String(el.getAttribute('display') || '').toLowerCase();
+      return { display: display === 'true' || display === 'block' };
+    }
+    if (tag === 'math') {
+      const display = String(el.getAttribute('display') || '').toLowerCase();
+      return { display: display === 'block' || display === 'true' };
+    }
+    if (classes.includes('MathJax')) {
+      const script = el.querySelector && el.querySelector('script[type^="math/tex"]');
+      return { display: script ? /display/i.test(String(script.getAttribute('type') || '')) : false };
+    }
+    if (tag === 'script' && /^math\/tex/i.test(String(el.getAttribute('type') || ''))) {
+      return { display: /mode\s*=\s*display/i.test(String(el.getAttribute('type') || '')) };
+    }
+    return null;
+  }
+  function webTex(el) {
+    if (!el) return '';
+    try {
+      const script = el.querySelector && el.querySelector('script[type^="math/tex"]');
+      if (script && script.textContent && script.textContent.trim()) return script.textContent.trim();
+      const annotation = el.querySelector && el.querySelector('annotation[encoding="application/x-tex"], annotation[encoding="application/x-tex-mml-chtml"], annotation');
+      if (annotation && annotation.textContent && annotation.textContent.trim()) return annotation.textContent.trim();
+    } catch {}
+    const attr = el.getAttribute && (el.getAttribute('data-mjx-tex') || el.getAttribute('data-tex'));
+    if (attr) return attr.trim();
+    if (webTag(el) === 'script') return String(el.textContent || '').trim();
+    return '';
+  }
+  function webMathMarkdown(el) {
+    const tex = webTex(el);
+    if (!tex) return '';
+    const math = webIsMath(el) || { display: false };
+    return math.display ? '$$' + tex + '$$' : '$' + tex + '$';
+  }
+  function webInlineCode(text) {
+    const value = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!value) return '';
+    const fence = value.includes('`') ? '``' : '`';
+    return fence + value + fence;
+  }
+  function webCodeBlock(pre) {
+    const code = pre.querySelector && pre.querySelector('code');
+    const raw = String((code || pre).textContent || '').replace(/\r\n?/g, '\n').replace(/^\n+|\n+$/g, '');
+    if (!raw.trim()) return '';
+    const match = String((code && code.getAttribute('class')) || pre.getAttribute('class') || '').match(/\blanguage-([\w+-]+)/i);
+    return '```' + (match ? match[1] : '') + '\n' + raw + '\n```';
+  }
+  function webInline(node) {
+    if (node.nodeType === 3) return String(node.nodeValue || '');
+    if (node.nodeType !== 1) return '';
+    const tag = webTag(node);
+    if (webIsMath(node)) return webMathMarkdown(node);
+    if (webNoiseTags.has(tag) || webHidden(node)) return '';
+    if (String(node.getAttribute('translate') || '').toLowerCase() === 'no') return '';
+    if (tag === 'br') return '\n';
+    if (tag === 'code') return webInlineCode(node.textContent);
+    if (tag === 'img') {
+      const alt = String(node.getAttribute('alt') || '').trim();
+      return alt ? '![' + alt + ']' : '';
+    }
+    let out = '';
+    for (const child of node.childNodes) out += webInline(child);
+    return out;
+  }
+  function webInlineChildren(node) {
+    let out = '';
+    for (const child of node.childNodes) out += webInline(child);
+    return webCleanInline(out);
+  }
+  function webHasBlockChild(node) {
+    for (const child of node.children || []) {
+      if (webIsMath(child)) { if (webIsMath(child).display) return true; continue; }
+      if (webBlockTags.has(webTag(child)) || webTag(child) === 'pre' || webTag(child) === 'table' || webTag(child) === 'figure') return true;
+    }
+    return false;
+  }
+  function webTable(table) {
+    const caption = (() => {
+      try {
+        const cap = table.querySelector('caption');
+        return cap && webVisible(cap) ? webInlineChildren(cap) : '';
+      } catch { return ''; }
+    })();
+    let rows = [];
+    try { rows = Array.from(table.querySelectorAll('tr')); } catch {}
+    const cells = [];
+    for (const row of rows) {
+      if (!webVisible(row)) continue;
+      const values = Array.from(row.children || []).filter(cell => ['th','td'].includes(webTag(cell)) && webVisible(cell))
+        .map(cell => webInlineChildren(cell).replace(/\n+/g, ' ').replace(/\|/g, '\\|') || ' ');
+      if (values.length) cells.push(values);
+    }
+    if (!cells.length) return caption;
+    const width = Math.max(...cells.map(row => row.length));
+    const line = row => '| ' + Array.from({length: width}, (_, i) => row[i] ?? ' ').join(' | ') + ' |';
+    const output = [line(cells[0]), '| ' + Array.from({length: width}, () => '---').join(' | ') + ' |', ...cells.slice(1).map(line)];
+    return (caption ? caption + '\n\n' : '') + output.join('\n');
+  }
+  function webFigure(figure) {
+    const parts = [];
+    let caption = '';
+    try {
+      const cap = figure.querySelector('figcaption');
+      if (cap && webVisible(cap)) caption = webInlineChildren(cap);
+    } catch {}
+    try {
+      for (const image of Array.from(figure.querySelectorAll('img'))) {
+        if (!webVisible(image)) continue;
+        const alt = String(image.getAttribute('alt') || '').trim();
+        if (alt) parts.push('![' + alt + ']');
+      }
+    } catch {}
+    if (caption) parts.push(caption);
+    return parts.join('\n');
+  }
+  function webList(list, depth) {
+    const ordered = webTag(list) === 'ol';
+    const lines = [];
+    let index = 1;
+    for (const item of Array.from(list.children || [])) {
+      if (webTag(item) !== 'li' || !webVisible(item)) continue;
+      let inline = '';
+      const nested = [];
+      for (const child of item.childNodes) {
+        if (child.nodeType === 1 && ['ul', 'ol'].includes(webTag(child))) nested.push(child);
+        else inline += webInline(child);
+      }
+      const text = webCleanInline(inline).replace(/\n+/g, ' ').trim();
+      const indent = '  '.repeat(depth);
+      if (text) lines.push(indent + (ordered ? index + '. ' : '- ') + text);
+      index += 1;
+      for (const sub of nested) {
+        const value = webList(sub, depth + 1);
+        if (value) lines.push(value);
+      }
+    }
+    return lines.join('\n');
+  }
+  function webBlocks(root) {
+    const out = [];
+    let buffer = '';
+    const flush = () => {
+      const text = webCleanInline(buffer);
+      if (text) out.push(text);
+      buffer = '';
+    };
+    function visit(node) {
+      if (node.nodeType === 3) { buffer += node.nodeValue || ''; return; }
+      if (node.nodeType !== 1) return;
+      const tag = webTag(node);
+      if (webIsMath(node)) {
+        const math = webIsMath(node);
+        const source = webMathMarkdown(node);
+        if (source) {
+          if (math.display) { flush(); out.push(source); }
+          else buffer += source;
+        }
+        return;
+      }
+      if (webNoiseTags.has(tag) || webNoiseRoles.has(String(node.getAttribute('role') || '').toLowerCase())) return;
+      if (node.hidden || node.getAttribute('aria-hidden') === 'true' || webStyleHidden(node)) return;
+      if (tag === 'br') { buffer += '\n'; return; }
+      if (tag === 'pre') { flush(); const block = webCodeBlock(node); if (block) out.push(block); return; }
+      if (/^h[1-6]$/.test(tag)) {
+        flush();
+        const text = webInlineChildren(node).replace(/\n+/g, ' ').trim();
+        if (text) out.push('#'.repeat(Number(tag[1])) + ' ' + text);
+        return;
+      }
+      if (tag === 'table') { flush(); const table = webTable(node); if (table) out.push(table); return; }
+      if (tag === 'figure') { flush(); const figure = webFigure(node); if (figure) out.push(figure); return; }
+      if (tag === 'ul' || tag === 'ol') { flush(); const list = webList(node, 0); if (list) out.push(list); return; }
+      if (tag === 'blockquote') {
+        flush();
+        const inner = webBlocks(node);
+        if (inner.length) out.push(inner.map(block => block.split('\n').map(line => '> ' + line).join('\n')).join('\n\n'));
+        return;
+      }
+      if (tag === 'header' || tag === 'main' || tag === 'article' || tag === 'section' || tag === 'div' ||
+          tag === 'p' || tag === 'li' || tag === 'td' || tag === 'th' || tag === 'figcaption' ||
+          tag === 'dd' || tag === 'dt' || tag === 'details' || tag === 'summary' || tag === 'center') {
+        if (webHasBlockChild(node)) {
+          flush();
+          out.push(...webBlocks(node));
+          return;
+        }
+        flush();
+        const text = webInlineChildren(node);
+        if (text) out.push(text);
+        return;
+      }
+      // Inline element directly under the root.
+      buffer += webInline(node);
+    }
+    for (const child of root.childNodes || []) visit(child);
+    flush();
+    return out;
+  }
+  function webPickRoot() {
+    const score = el => {
+      if (!el || !webVisible(el)) return 0;
+      const text = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      return text.length;
+    };
+    let best = null, bestScore = 0;
+    for (const selector of ['article', 'main']) {
+      for (const candidate of Array.from(document.querySelectorAll(selector))) {
+        const value = score(candidate);
+        if (value > bestScore) { best = candidate; bestScore = value; }
+      }
+    }
+    const body = document.body || document.documentElement;
+    if (!best || bestScore < 80) {
+      const bodyScore = score(body);
+      if (!best || bodyScore > bestScore) best = body;
+    }
+    return best;
+  }
+  function webCapText(text) {
+    const clean = String(text || '').replace(/\u00a0/g, ' ').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    if (typeof TextEncoder === 'undefined') return clean.slice(0, 2000000);
+    const encoder = new TextEncoder();
+    if (encoder.encode(clean).length <= 2000000) return clean;
+    let low = 0, high = clean.length;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      if (encoder.encode(clean.slice(0, mid)).length <= 1999990) low = mid;
+      else high = mid - 1;
+    }
+    return clean.slice(0, low).replace(/\s+\S*$/, '').trimEnd() + '\n\n...';
+  }
+  function webMetaDescription() {
+    if (typeof document.querySelector !== 'function') return '';
+    const tag = document.querySelector('meta[name="description"], meta[property="og:description"], meta[name="twitter:description"]');
+    return String(tag?.getAttribute?.('content') || '').replace(/\s+/g, ' ').trim().slice(0, 1500);
+  }
+  globalThis.noetisExtractWebPage = () => {
+    try {
+      const description = webMetaDescription();
+      const root = webPickRoot();
+      if (!root) return { url: location.href, title: document.title || '', description, text: '' };
+      const blocks = webBlocks(root);
+      return { url: location.href, title: document.title || '', description, text: webCapText(blocks.join('\n\n')) };
+    } catch (_) {
+      return { url: location.href, title: document.title || '', description: '', text: '' };
+    }
+  };
+
+  function webSelectionPayload() {
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
+    const range = selection.getRangeAt(0);
+    const startNode = range.startContainer;
+    const start = startNode && startNode.nodeType === 1 ? startNode : startNode && startNode.parentElement;
+    if (!start || start.closest('input,textarea,select,option,[contenteditable="true"]')) return null;
+    const quote = String(selection.toString() || '').replace(/\u00a0/g, ' ').replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n').trim();
+    if (!quote) return null;
+    let rect = null;
+    try { rect = range.getBoundingClientRect(); } catch {}
+    if (!rect || (!rect.width && !rect.height)) {
+      try { const rects = range.getClientRects(); if (rects && rects.length) rect = rects[0]; } catch {}
+    }
+    if (!rect || !Number.isFinite(rect.left) || !Number.isFinite(rect.top)) return null;
+    let context = '';
+    const flat = quote.replace(/\s+/g, ' ');
+    const block = start.closest('p,li,td,th,figcaption,blockquote,h1,h2,h3,h4,h5,h6,pre,article,section,main');
+    const source = block || document.body;
+    if (source) {
+      const body = String(source.innerText || source.textContent || '').replace(/\s+/g, ' ').trim();
+      const at = body.indexOf(flat);
+      context = at >= 0 ? body.slice(Math.max(0, at - 300), Math.min(body.length, at + flat.length + 300)) : body.slice(0, 1200);
+    }
+    return {
+      quote,
+      context: context.slice(0, 1600),
+      rect: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+      url: location.href,
+      title: document.title || '',
+    };
+  }
+  let webSelectionSignature = '', webSelectionTimer = 0;
+  function reportWebSelection() {
+    const payload = webSelectionPayload();
+    const signature = payload ? [payload.url, payload.quote, Math.round(payload.rect.x), Math.round(payload.rect.y),
+      Math.round(payload.rect.width), Math.round(payload.rect.height)].join('\0') : '';
+    if (signature === webSelectionSignature) return;
+    webSelectionSignature = signature;
+    ipcRenderer.send('noetis:web-selection', payload);
+  }
+  function scheduleWebSelection(delay) {
+    clearTimeout(webSelectionTimer);
+    webSelectionTimer = setTimeout(reportWebSelection, delay);
+  }
+  document.addEventListener('selectionchange', () => scheduleWebSelection(50));
+  window.addEventListener('mouseup', () => scheduleWebSelection(10), true);
+  window.addEventListener('keyup', event => {
+    if (event.shiftKey || ['Shift', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
+      scheduleWebSelection(10);
+    }
+  }, true);
+  window.addEventListener('scroll', () => {
+    if (!webSelectionSignature) return;
+    clearTimeout(webSelectionTimer);
+    webSelectionSignature = '';
+    ipcRenderer.send('noetis:web-selection', null);
+  }, { passive: true, capture: true });
+
 })();

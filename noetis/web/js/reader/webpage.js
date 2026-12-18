@@ -374,7 +374,8 @@
         button.onclick = () => setLayout(value);
         layout.append(button);
       }
-      PR.$("#bar .view-seg").before(layout);
+      const viewSeg = PR.$("#bar .view-seg");
+      if (viewSeg) viewSeg.before(layout);
       frame = PR.el("iframe", { id: "webSnapshot", title: S.paper.meta.title_en, sandbox: "allow-same-origin allow-popups allow-popups-to-escape-sandbox", referrerpolicy: "no-referrer" });
       PR.$("#stage").before(frame);
       syncLayout();

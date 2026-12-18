@@ -64,6 +64,19 @@
   <span class="save-state" role="status" title="保存状态"><i aria-hidden="true"></i><span>…</span></span>
 </header>
 
+<section id="webToolbar" class="web-toolbar" aria-label="网页工具栏" hidden>
+  <button class="btn icon" type="button" data-web="back" title="后退" aria-label="后退">‹</button>
+  <button class="btn icon" type="button" data-web="forward" title="前进" aria-label="前进">›</button>
+  <button class="btn icon" type="button" data-web="reload" title="刷新网页" aria-label="刷新网页">⟳</button>
+  <form class="web-address-form" id="webAddressForm">
+    <input class="input web-address" id="webAddress" type="text" inputmode="url" spellcheck="false" autocomplete="off" aria-label="网页地址" placeholder="https://…">
+  </form>
+  <button class="btn sm" type="button" data-web="copy" title="复制网页网址" aria-label="复制网页网址">复制</button>
+  <button class="btn sm accent" type="button" data-web="sync" title="把网页正文同步给 AI" aria-label="把网页正文同步给 AI">同步到 AI</button>
+  <button class="btn icon" type="button" data-web="external" title="在浏览器中打开" aria-label="在浏览器中打开">↗</button>
+  <span class="web-status" id="webStatus" role="status"></span>
+</section>
+
 <aside id="pdfSidebar" aria-label="PDF 导航">
   <header class="pdf-sidebar-head">
     <button data-sidebar-tab="outline" class="on">目录</button>
@@ -263,6 +276,7 @@
 <script src="/web/js/reader/view-shell.js"></script>
 <script src="/web/js/reader/pdf-sidebar.js"></script>
 <script src="/web/js/reader/pdf-inspector.js"></script>
+<script src="/web/js/reader/web-shell.js"></script>
 <script src="/web/js/reader/translation-settings.js"></script>
 <script src="/web/js/reader/main.js"></script>
 </body>

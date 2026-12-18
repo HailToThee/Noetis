@@ -11,19 +11,34 @@ function publicAddress(address) {
     (a === 203 && b === 0 && c === 113));
 }
 
+function publicHost(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') ||
+      host.endsWith('.internal') || host.endsWith('.onion')) return false;
+  if (isIP(host)) return publicAddress(host);
+  return host.includes('.');
+}
+
 function webUrl(value) {
   try {
     const url = new URL(value);
-    const host = url.hostname.toLowerCase().replace(/\.$/, '');
-    if (url.protocol === 'https:' && !url.username && !url.password && !url.port &&
-        host.includes('.') && !isIP(host) && !/\.(local|localhost|internal|test|onion)$/.test(host)) return url;
+    if (!['http:', 'https:'].includes(url.protocol)) return null;
+    if (url.username || url.password) return null;
+    if (!publicHost(url.hostname)) return null;
+    return url;
   } catch { /* 地址无法解析。 */ }
   return null;
 }
 
 function isolateSession(session, source, offline = false) {
+  // Keep Chromium's system proxy configuration (KDE/GNOME/macOS/Windows) for
+  // public navigations without sharing cookies with the user's normal browser.
+  if (typeof session.setProxy === 'function') {
+    try { Promise.resolve(session.setProxy({ mode: 'system' })).catch(() => {}); } catch { /* Optional in tests. */ }
+  }
   const resolving = new Map();
   function canResolve(url) {
+    if (typeof session.resolveHost !== 'function') return Promise.resolve(true);
     const host = url.hostname;
     if (!resolving.has(host)) {
       const pending = session.resolveHost(host)
@@ -45,24 +60,32 @@ function isolateSession(session, source, offline = false) {
     }
     return resolving.get(host);
   }
-  session.setPermissionRequestHandler((_contents, _permission, done) => done(false));
-  session.setPermissionCheckHandler(() => false);
-  session.on('will-download', event => event.preventDefault());
-  session.webRequest.onBeforeRequest((details, done) => {
-    const isMain = details.resourceType === 'mainFrame';
-    if (!isMain && /^(data:|blob:https:)/i.test(details.url)) return done({ cancel: false });
-    const url = webUrl(details.url);
-    if (!url || (isMain && url.origin !== source.origin) || !['GET', 'HEAD', 'OPTIONS'].includes(details.method)) {
-      return done({ cancel: true });
-    }
-    if (offline) {
-      url.hash = '';
-      const redirect = offline.files[url.href]?.redirect;
-      if (redirect && webUrl(redirect) && offline.files[redirect]) return done({redirectURL:redirect});
-      return done({cancel:false}); // 响应内容由本地 HTTPS 处理程序提供。
-    }
-    canResolve(url).then(allowed => done({ cancel: !allowed }));
-  });
+  if (typeof session.setPermissionRequestHandler === 'function') {
+    session.setPermissionRequestHandler((_contents, _permission, done) => done(false));
+  }
+  if (typeof session.setPermissionCheckHandler === 'function') {
+    session.setPermissionCheckHandler(() => false);
+  }
+  if (typeof session.on === 'function') session.on('will-download', event => event.preventDefault());
+  if (session.webRequest && typeof session.webRequest.onBeforeRequest === 'function') {
+    session.webRequest.onBeforeRequest((details, done) => {
+      const isMain = details.resourceType === 'mainFrame';
+      if (!isMain && /^(data:|blob:https:)/i.test(details.url)) return done({ cancel: false });
+      const url = webUrl(details.url);
+      if (!url || !['GET', 'HEAD', 'OPTIONS'].includes(details.method)) {
+        return done({ cancel: true });
+      }
+      if (offline) {
+        url.hash = '';
+        const redirect = offline.files[url.href]?.redirect;
+        if (redirect && webUrl(redirect) && offline.files[redirect]) return done({redirectURL:redirect});
+        // HTTPS misses still reach the offline protocol handler so it can report
+        // missing resources; plain HTTP cannot be served by the offline archive.
+        return done({ cancel: url.protocol !== 'https:' });
+      }
+      canResolve(url).then(allowed => done({ cancel: !allowed }));
+    });
+  }
 }
 
-module.exports = { webUrl, publicAddress, isolateSession };
+module.exports = { webUrl, publicAddress, publicHost, isolateSession };

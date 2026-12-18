@@ -168,7 +168,8 @@
   function updateTabBadge() {
     const tab = PR.$('#pdfInspector [data-inspector-tab="notes"]');
     if (!tab) return;
-    const count = allNotes().filter((n) => number(n.page)).length + (S.discussion.entries || []).filter((e) => discPage(e)).length;
+    const web = (S.paper?.meta || {}).source_type === "web";
+    const count = allNotes().filter((n) => number(n.page) || (web && n.quote)).length + (S.discussion.entries || []).filter((e) => discPage(e)).length;
     tab.textContent = count ? PR.t("笔记") + " (" + count + ")" : PR.t("笔记");
   }
 
@@ -189,11 +190,14 @@
 
   function panelItems() {
     const items = [];
+    const web = (S.paper?.meta || {}).source_type === "web";
     for (const n of allNotes()) {
-      if (!number(n.page)) continue;
+      const page = number(n.page);
+      if (!page && !web) continue;
+      if (!page && !n.quote) continue;
       if (state.filterType === "ai") continue;
       if (state.filterColor !== "all" && colorOf(n) !== state.filterColor) continue;
-      items.push({ kind: "note", page: number(n.page) || 1, time: n.created || n.updated || "", data: n });
+      items.push({ kind: "note", page, time: n.created || n.updated || "", data: n });
     }
     if (state.filterType !== "mine" && state.filterColor === "all") {
       for (const e of S.discussion.entries || []) {
@@ -219,9 +223,9 @@
       '<button class="pdf-filter-chip' + (state.filterType === "mine" ? " on" : "") + '" data-pdf-filter-type="mine">' + PR.t("我的标注") + "</button>" +
       '<button class="pdf-filter-chip' + (state.filterType === "ai" ? " on" : "") + '" data-pdf-filter-type="ai">' + PR.t("AI 边注") + "</button></div>" +
       '<div class="pdf-notes-list">' + (items.length ? items.map((it) => {
-        const body = '<div class="pdf-note-page">' + PR.t("第 {p} 页", { p: it.page }) + "</div>" +
+        const body = '<div class="pdf-note-page">' + (it.page ? PR.t("第 {p} 页", { p: it.page }) : PR.t("网页")) + "</div>" +
           (it.kind === "ai" ? aiCard(it.data) : mineCard(it.data));
-        return '<div class="pdf-note-panel-item" data-pdf-jump="' + it.page + '" data-pdf-jump-id="' + PR.esc(it.data.id) + '">' + body + "</div>";
+        return '<div class="pdf-note-panel-item" data-pdf-jump="' + (it.page || 0) + '" data-pdf-jump-id="' + PR.esc(it.data.id) + '">' + body + "</div>";
       }).join("") : '<p class="pdf-notes-empty">' + PR.t("还没有标注。选中 PDF 文字后可以高亮、下划线或记笔记。") + "</p>") + "</div></div>";
   }
 
@@ -287,7 +291,13 @@
 
   async function jump(page, id) {
     PR.openInspector?.("notes");
-    await PR.originalView?.gotoPage?.(page);
+    const p = number(page);
+    if (!p) {
+      const card = PR.$('#pdfInspector [data-pdf-disc-card="' + CSS.escape(id || "") + '"], #pdfInspector [data-pdf-note-card="' + CSS.escape(id || "") + '"]');
+      if (card) card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      return;
+    }
+    await PR.originalView?.gotoPage?.(p);
     setTimeout(() => {
       const node = pageNode(page);
       node?.classList.add("pdf-flash-page");

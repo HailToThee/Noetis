@@ -147,6 +147,10 @@ def _heading(line: str):
     s = _normalize_line(line)
     if not s or len(s) > 130:
         return None
+    markdown = re.match(r"^(#{1,6})\s+(.+?)\s*#*\s*$", s)
+    if markdown and markdown.group(2).strip():
+        title = markdown.group(2).strip()
+        return {"kind": "section", "num": "", "level": len(markdown.group(1)), "label": s, "title": title}
     named = re.fullmatch(r"(Abstract|References|Bibliography|Acknowledg(?:e)?ments)", s, re.I)
     if named:
         word = named.group(1).lower()
@@ -295,7 +299,7 @@ def abstract_section(pages) -> str:
     page = next((item for item in pages if item.n == 1), pages[0])
     lines = page.text.splitlines()
     for index, line in enumerate(lines):
-        match = re.match(r"^\s*Abstract\b[.:：]?\s*(.*)$", line, re.I)
+        match = re.match(r"^\s*(?:#{1,6}\s*)?Abstract\b[.:：]?\s*(.*)$", line, re.I)
         if not match:
             continue
         parts = []
@@ -306,6 +310,8 @@ def abstract_section(pages) -> str:
             text = _normalize_line(raw)
             if not text:
                 continue
+            if re.match(r"^#{1,6}\s+", text):
+                break
             if re.match(r"^(?:Index Terms|Keywords?|Key words|CCS Concepts)\b", text, re.I):
                 break
             if re.match(r"^(?:(?:\d+|[IVX]+)\.?\s+)?(?:Introduction|Background)\b", text, re.I) and len(text) <= 80:

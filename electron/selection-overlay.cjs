@@ -54,11 +54,11 @@ module.exports = function selectionOverlay({WebContentsView, ipcMain, getWindow}
   ipcMain.on("noetis:toolbar-pick", (event, token, index) => {
     if (!model || event.sender !== view?.webContents || event.senderFrame !== event.sender.mainFrame ||
         token !== model.token || !Number.isInteger(index) || index < 0 || index >= 24) return;
-    const {id} = model, win = getWindow();
+    const {id, channel} = model, win = getWindow();
     hide();
     if (!win || win.isDestroyed()) return;
     win.webContents.focus();
-    win.webContents.send("noetis:reader-selection", {id, token, index});
+    win.webContents.send(channel || "noetis:reader-selection", {id, token, index});
   });
   return {show, warm, hide, destroy};
 };

@@ -61,14 +61,18 @@ def passages(ws):
     meta = paper.get("meta") or {}
     title = meta.get("display_title") or meta.get("title_zh") or meta.get("title_en") or ws.id
     blocks = paper.get("blocks") or []
-    if not blocks:
-        for page in paper_text.load_pages(ws):
+    pages = []
+    if not blocks or meta.get("source_type") == "web":
+        pages = paper_text.load_pages(ws)
+    if not blocks or (meta.get("source_type") == "web" and pages):
+        for page in pages:
             text = page.text
             for start in range(0, len(text), 900):
                 excerpt = text[start:start + 900].strip()
                 if excerpt:
                     yield Passage(ws.id, title, f"page-{page.n}", excerpt, Counter(terms(excerpt)))
         return
+    edits = (ws.load("reader") or {}).get("edits") or {}
     edits = (ws.load("reader") or {}).get("edits") or {}
     for block in blocks:
         anchor = block.get("id")

@@ -23,6 +23,9 @@ def post(app, ws, parts: list[str], body: dict):
     if action == "translate-visible":
         from ..weblog.translation import translate_visible
         return translate_visible(ws, body)
+    if action == "web-context":
+        from ..weblog.context import sync_web_context
+        return sync_web_context(ws, body)
     if action == "translate-selection":
         from ..translate.selection import translate
         return translate(ws, body)

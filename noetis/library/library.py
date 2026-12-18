@@ -58,6 +58,11 @@ class Library:
         notes = [n for n in reader.get("notes", {}).values() if not n.get("deleted")]
         replied = {e.get("reply_to") for e in disc.get("entries", []) if e.get("reply_to")}
         abstract = next((b.get("zh") or b.get("en") for b in paper.get("blocks", []) if b.get("role") == "abstract"), "") or meta.get("abstract_en", "")
+        if meta.get("source_type") == "web":
+            abstract = meta.get("abstract_en", "")
+            if not abstract:
+                from ..chat import paper_text
+                abstract = paper_text.abstract_section(paper_text.load_pages(ws))
         thumb = "pages/page-001.webp"
         if meta.get("source_type") == "web":
             from ..weblog.cover import COVER
@@ -189,7 +194,7 @@ class Library:
         return ws, True
 
     def import_reference(self, ref: str, kind: str = "auto") -> tuple[Workspace, bool]:
-        """Keep scholarly/PDF resolution; fall back to a frozen web article for ordinary URLs."""
+        """Keep scholarly/PDF resolution; fall back to a web entry for public URLs."""
         from ..weblog import snapshot
         ref = (ref or "").strip().strip("<>")
         if kind not in ("auto", "web", "pdf", "interactive"):
@@ -200,20 +205,72 @@ class Library:
             existing = self.ws(digest[:12])
             if existing and existing.load("paper").get("meta", {}).get("source_type") == "web":
                 return existing, False
-        if kind not in ("web", "interactive"):
+        parsed = urlparse(canonical)
+        if parsed.scheme in ("file", "javascript", "data", "ftp", "blob", "vbscript"):
+            raise sources.SourceError(tr("网页导入只支持 HTTP / HTTPS 链接。"))
+        if parsed.scheme in ("http", "https"):
+            try:
+                snapshot.public_url(canonical)
+            except ValueError as error:
+                raise sources.SourceError(str(error)) from None
+        arxiv_html = (parsed.scheme in ("http", "https")
+                      and parsed.hostname in ("arxiv.org", "www.arxiv.org")
+                      and parsed.path.lower().startswith(("/html/", "/html")))
+        web_direct = kind in ("web", "interactive") or (kind == "auto" and arxiv_html)
+        if not web_direct:
             try:
                 data, name, meta = self.fetch(ref)
                 return self.create_from_pdf(data, name, meta)
             except sources.SourceError:
-                parsed = urlparse(ref)
                 scholarly = parsed.hostname in ("arxiv.org", "www.arxiv.org", "doi.org", "openreview.net", "aclanthology.org")
-                if kind == "pdf" or parsed.scheme not in ("http", "https") or scholarly or parsed.path.lower().endswith(".pdf"):
+                if (kind == "pdf" or parsed.scheme not in ("http", "https")
+                        or parsed.path.lower().endswith(".pdf") or (scholarly and not arxiv_html)):
                     raise
+        if parsed.scheme not in ("http", "https"):
+            raise sources.SourceError(tr("网页导入只支持 HTTP / HTTPS 链接。"))
+        try:
+            snapshot.public_url(canonical)
+        except ValueError as error:
+            raise sources.SourceError(str(error)) from None
         ws = self.ws(digest[:12])
         if ws:
             return ws, False
-        html, meta, blocks = (snapshot.fetch(canonical, interactive=True) if kind == "interactive"
-                              else snapshot.fetch(canonical))
+        placeholder = False
+        fetch_error = ""
+        try:
+            html, meta, blocks = (snapshot.fetch(canonical, interactive=True) if kind == "interactive"
+                                  else snapshot.fetch(canonical))
+            meta = dict(meta or {})
+            blocks = list(blocks or [])
+        except snapshot.InvalidWebUrl as error:
+            raise sources.SourceError(str(error)) from None
+        except Exception as error:  # noqa: BLE001
+            log.warning("网页正文抓取失败，创建轻量网页条目 %s：%s", canonical[:200], error)  # i18n-ok
+            placeholder = True
+            fetch_error = str(error)[:500]
+            host = parsed.hostname or canonical
+            title = str(getattr(error, "title", "") or host).strip() or host
+            source_url = str(getattr(error, "url", "") or canonical)
+            live_url = str(getattr(error, "live_url", "") or canonical)
+            html = snapshot.placeholder_html(canonical, title)
+            meta = {"title_en": title, "url": source_url, "source": source_url,
+                    "live_url": live_url, "source_type": "web", "venue": host}
+            blocks = []
+        meta["source_type"] = "web"
+        meta["url"] = meta.get("url") or canonical
+        meta["source"] = meta.get("source") or canonical
+        meta["live_url"] = meta.get("live_url") or meta["url"]
+        meta["interactive"] = bool(meta.get("interactive") or kind == "interactive")
+        title = str(meta.get("title_en") or "").strip()
+        if not title:
+            meta["title_en"] = parsed.hostname or canonical
+        meta["web_placeholder"] = placeholder
+        if fetch_error:
+            meta["web_fetch_error"] = fetch_error
+        if placeholder:
+            meta.setdefault("page_count", 0)
+            meta.setdefault("pages", [])
+
         ws = Workspace(self.root / digest[:12])
         ws.root.mkdir(parents=True, exist_ok=True)
         with dir_lock(ws.root):
@@ -234,10 +291,11 @@ class Library:
             write_json_atomic(ws.discussion_path, empty_discussion())
             write_json_atomic(ws.reader_path, empty_reader())
             write_json_atomic(ws.item_path, {"added": now_iso(), "tags": [], "status": "unread", "starred": False})
+            pages = int(meta.get("page_count") or 0)
+            done = list(range(1, pages + 1)) if not placeholder else []
             paper = {
                 "schema": SCHEMA, "meta": meta, "blocks": blocks, "glossary": [], "references": [],
-                "translation": {"done_pages": list(range(1, meta["page_count"] + 1)),
-                                "en_pages": list(range(1, meta["page_count"] + 1)), "gaps_checked": True}}
+                "translation": {"done_pages": done, "en_pages": list(done), "gaps_checked": True}}
             write_json_atomic(ws.paper_path, paper)
         from ..weblog.cover import ensure
         try:

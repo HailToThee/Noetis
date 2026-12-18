@@ -34,14 +34,29 @@ def handle(self, ws, body: dict):
     ecfg = copy.deepcopy(ecfg)
     options = chat_options.apply(ecfg, body.get("chat_options"))
     model = chat_models.label(m)
-    refs = [{"anchor": str(r.get("anchor") or ""), "quote": str(r.get("quote") or "")[:1000],
-             **({"page": int(r["page"])} if str(r.get("page") or "").isdigit() else {})}
-            for r in (body.get("refs") or [])[:12] if isinstance(r, dict) and r.get("anchor")]
+    refs = []
+    for raw in body.get("refs") or []:
+        if not isinstance(raw, dict) or not raw.get("anchor"):
+            continue
+        ref = {"anchor": str(raw.get("anchor") or ""), "quote": str(raw.get("quote") or "")[:1000]}
+        if str(raw.get("page") or "").isdigit():
+            ref["page"] = int(raw["page"])
+        for field, limit in (("context", 2000), ("url", 1000), ("title", 300)):
+            if isinstance(raw.get(field), str) and raw[field].strip():
+                ref[field] = raw[field].strip()[:limit]
+        refs.append(ref)
+        if len(refs) >= 12:
+            break
     first = refs[0] if refs else {}
     page = body.get("page") or first.get("page")
+    selection_context = body.get("context")
+    if not isinstance(selection_context, str):
+        selection_context = first.get("context") or ""
     user = {"content": text, "anchor": body.get("anchor") or first.get("anchor"), "quote": (body.get("quote") or first.get("quote") or "")[:1000],
             "page": int(page) if str(page or "").isdigit() else None,
             "note": body.get("note"), "refs": refs, "answer_style": style, "chat_options": options, "images": []}
+    if isinstance(selection_context, str) and selection_context.strip():
+        user["context"] = selection_context[:2000]
     user["documents"] = documents.extract(body.get("documents"))
     if template:
         user["answer_style_name"] = template["name"]
@@ -146,13 +161,13 @@ def handle(self, ws, body: dict):
                 fresh_prompt = chat.prompt(ws, convo, user["anchor"], user["quote"], ecfg["engine"], refs,
                                            answer_style=style, context_scope=body.get("context_scope", "paper"),
                                            evidence=evidence, custom_prompt=template["prompt"] if template else "",
-                                           page=user.get("page"), seen_pages=seen_pages)
+                                           page=user.get("page"), seen_pages=seen_pages, context=user.get("context", ""))
                 fresh_prompt += documents.context((past + [user])[-chat.HISTORY:])
             prompt_messages = [convo[-1]] if prompt_followup else convo
             prompt_text = chat.prompt(ws, prompt_messages, user["anchor"], user["quote"], ecfg["engine"], refs,
                                       answer_style=style, context_scope=body.get("context_scope", "paper"), evidence=evidence,
                                       custom_prompt=template["prompt"] if template else "", followup=prompt_followup,
-                                      page=user.get("page"), seen_pages=seen_pages)
+                                      page=user.get("page"), seen_pages=seen_pages, context=user.get("context", ""))
             prompt_text += documents.context([user] if prompt_followup else (past + [user])[-chat.HISTORY:])
             openai_msgs = None
             openai_full_msgs = None
@@ -168,7 +183,7 @@ def handle(self, ws, body: dict):
                     ws, history_for_openai, user["anchor"], user["quote"], engine, refs,
                     answer_style=style, context_scope=body.get("context_scope", "paper"), evidence=evidence,
                     custom_prompt=template["prompt"] if template else "", followup=followup,
-                    page=user.get("page"), seen_pages=seen_pages,
+                    page=user.get("page"), seen_pages=seen_pages, context=user.get("context", ""),
                     incremental=bool(openai_previous_id),
                 )
                 if openai_api_kind == "responses" and openai_previous_id:
@@ -176,10 +191,29 @@ def handle(self, ws, body: dict):
                         ws, history_for_openai, user["anchor"], user["quote"], engine, refs,
                         answer_style=style, context_scope=body.get("context_scope", "paper"), evidence=evidence,
                         custom_prompt=template["prompt"] if template else "", followup=followup,
-                        page=user.get("page"), seen_pages=seen_pages, incremental=False,
+                        page=user.get("page"), seen_pages=seen_pages, context=user.get("context", ""),
+                        incremental=False,
                     )
             paper_has_blocks = bool((ws.load("paper") or {}).get("blocks") or [])
+            web_extract = chat.uses_extract(ws, ws.load("paper") or {})
             if scope is None and not paper_has_blocks:
+                if engine == "openai":
+                    seed = chat._pdf_seed_pages(ws)
+                    turn_pages = chat.openai_turn_pages(ws, text, seen_pages,
+                                                        incremental=bool(openai_previous_id))
+                    user["openai_seed_pages"] = seed
+                    combined = sorted(set(seed) | set(seen_pages or []) | set(turn_pages))
+                    if combined:
+                        user["context_pages"] = combined
+                else:
+                    included = chat.context_pages(ws, text, user.get("page"), chat._ref_pages(refs),
+                                                  followup=followup, seen_pages=seen_pages,
+                                                  context_scope=body.get("context_scope", "paper"),
+                                                  has_focus=bool(user["anchor"] or refs or user["quote"]),
+                                                  engine=ecfg["engine"])
+                    if included:
+                        user["context_pages"] = included
+            elif scope is None and web_extract:
                 if engine == "openai":
                     seed = chat._pdf_seed_pages(ws)
                     turn_pages = chat.openai_turn_pages(ws, text, seen_pages,

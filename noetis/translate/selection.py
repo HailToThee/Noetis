@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ..app import config
 from ..app.i18n import tr
-from ..chat import chat
+from ..chat import chat, paper_text
 from ..engines import engines
 from . import providers, rules
 
@@ -35,21 +35,33 @@ def translate(ws, body: dict) -> dict:
     if len(text) > 12000:
         raise ValueError(tr("选中文字过长，请分段翻译（每次最多 12000 字符）"))
     paper = ws.load("paper")
-    block = next((b for b in paper.get("blocks", []) if b.get("id") == body.get("anchor")), {})
-    # Include original list items and captions as well as ordinary paragraphs.
-    context = block.get("en") or block.get("caption_en") or "\n".join(
-        item.get("en", "") for item in block.get("items", []))
-    if not context:
+    meta = paper.get("meta") or {}
+    web_pages = paper_text.load_pages(ws) if meta.get("source_type") == "web" else []
+    if web_pages:
         try:
             page = int(body.get("page") or 0)
         except (TypeError, ValueError):
             page = 0
-        if page > 0:
+        found, nearby = paper_text.quote_context(web_pages, text, page or None)
+        context = nearby or ""
+        if not context and page > 0:
+            context = next((p.text for p in web_pages if p.n == page), "")
+    else:
+        block = next((b for b in paper.get("blocks", []) if b.get("id") == body.get("anchor")), {})
+        # Include original list items and captions as well as ordinary paragraphs.
+        context = block.get("en") or block.get("caption_en") or "\n".join(
+            item.get("en", "") for item in block.get("items", []))
+        if not context:
             try:
-                context = (ws.root / "extract" / f"page-{page:03d}.txt").read_text(
-                    encoding="utf-8", errors="replace")
-            except OSError:
-                context = ""
+                page = int(body.get("page") or 0)
+            except (TypeError, ValueError):
+                page = 0
+            if page > 0:
+                try:
+                    context = (ws.root / "extract" / f"page-{page:03d}.txt").read_text(
+                        encoding="utf-8", errors="replace")
+                except OSError:
+                    context = ""
     cfg = config.load()
     selection = cfg.get("selection_translation") or {}
     provider = selection.get("provider") or "llm"

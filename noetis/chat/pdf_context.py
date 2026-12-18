@@ -31,9 +31,15 @@ def _format_ranges(numbers) -> str:
     return "、".join(parts)
 
 
-def _page_phrase(numbers) -> str:
+def _page_phrase(numbers, unit: str = "页") -> str:
     text = _format_ranges(numbers)
-    return f"第 {text} 页" if text else "无"
+    return f"第 {text} {unit}" if text else "无"
+
+
+def _source_info(ws) -> tuple[bool, str]:
+    meta = (ws.load("paper") or {}).get("meta") or {}
+    web = meta.get("source_type") == "web"
+    return web, ("段" if web else "页")
 
 
 def _pdf_path_hint(pages) -> str:
@@ -46,10 +52,10 @@ def _pdf_path_hint(pages) -> str:
     return f"extract/page-{first:03d}.txt … extract/page-{last:03d}.txt"
 
 
-def _clip_pdf_page(text: str, room: int) -> str:
+def _clip_pdf_page(text: str, room: int, label: str = "本页节选") -> str:
     if room <= 0:
         return ""
-    marker = "\n…（本页节选）…\n"  # i18n-ok
+    marker = f"\n…（{label}）…\n"  # i18n-ok
     if room <= len(marker) + 20:
         return text[:room]
     body = room - len(marker)
@@ -58,23 +64,24 @@ def _clip_pdf_page(text: str, room: int) -> str:
     return text[:head] + marker + (text[-tail:] if tail > 0 else "")
 
 
-def _add_pdf_chunks(chunks, order, page_by_n, numbers, remaining, *, allow_clip=True):
+def _add_pdf_chunks(chunks, order, page_by_n, numbers, remaining, *, allow_clip=True, unit: str = "页"):
     clipped = False
+    label = "本段节选" if unit == "段" else "本页节选"
     for number in numbers:
         page = page_by_n.get(number)
         if page is None or number in order:
             continue
-        chunk = f"[第 {number} 页]\n{page.text}"
+        prefix = f"[第 {number} {unit}]\n"
+        chunk = prefix + page.text
         sep = 2 if chunks else 0
         if len(chunk) + sep <= remaining:
             chunks.append(chunk)
             order.append(number)
             remaining -= len(chunk) + sep
             continue
-        prefix = f"[第 {number} 页]\n"
         room = remaining - sep - len(prefix)
         if allow_clip and room > 220:
-            piece = _clip_pdf_page(page.text, room)
+            piece = _clip_pdf_page(page.text, room, label)
             if piece:
                 chunks.append(prefix + piece)
                 order.append(number)
@@ -132,30 +139,38 @@ def paper_plan(ws, query: str = "", current_page=None, ref_pages=None, budget: i
     pages = paper_text.load_pages(ws)
     if not pages:
         return {"text": "", "pages": [], "completion": ""}
+    web, unit = _source_info(ws)
     total_text = sum(len(page.text) for page in pages)
     hint = _pdf_path_hint(pages)
     all_numbers = [page.n for page in pages]
     if total_text <= budget:
-        body = "\n\n".join(f"[第 {page.n} 页]\n{page.text}" for page in pages)
-        header = (f"当前已导入的正文（PDF 原文全文，共 {len(pages)} 页；已附入全部页面；未附入页面：无；"
-                  f"页面文件：{hint}，路径格式 extract/page-NNN.txt）")
+        body = "\n\n".join(f"[第 {page.n} {unit}]\n{page.text}" for page in pages)
+        if web:
+            header = (f"当前已导入的网页正文（网页正文全文，共 {len(pages)} 段；已附入全部段落；未附入段落：无；"
+                      f"段落文件：{hint}，路径格式 extract/page-NNN.txt）")
+        else:
+            header = (f"当前已导入的正文（PDF 原文全文，共 {len(pages)} 页；已附入全部页面；未附入页面：无；"
+                      f"页面文件：{hint}，路径格式 extract/page-NNN.txt）")
         return {"text": header + "：\n\n" + body, "pages": all_numbers, "completion": ""}
     outline = paper_text.build_page_outline(pages)
-    outline_block = "论文按页大纲（章节标题与图表题注）：\n" + (outline or "（未能识别章节标题）")  # i18n-ok
+    if web:
+        outline_block = "网页按段大纲（章节标题与图题注）：\n" + (outline or "（未能识别章节标题）")  # i18n-ok
+    else:
+        outline_block = "论文按页大纲（章节标题与图表题注）：\n" + (outline or "（未能识别章节标题）")  # i18n-ok
     if len(outline_block) > budget:
-        outline_block = _clip_pdf_page(outline_block, budget)
+        outline_block = _clip_pdf_page(outline_block, budget, "本段节选" if web else "本页节选")
     remaining = budget - len(outline_block)
     page_by_n = {page.n: page for page in pages}
     included: list[int] = []
     partial: list[int] = []
     hit_numbers = paper_text.relevant_pages(pages, query, current_page, ref_pages)
     hit_chunks: list[str] = []
-    hit_header = "命中页面全文：\n"  # i18n-ok
+    hit_header = ("命中段落全文：\n" if web else "命中页面全文：\n")  # i18n-ok
     if hit_numbers:
         section_cost = 2 + len(hit_header)
         if remaining - section_cost > 220:
             remaining -= section_cost
-            remaining, clipped = _add_pdf_chunks(hit_chunks, included, page_by_n, hit_numbers, remaining)
+            remaining, clipped = _add_pdf_chunks(hit_chunks, included, page_by_n, hit_numbers, remaining, unit=unit)
             if clipped:
                 # 只有最后一页可能是节选：included 最后加入的那一页。
                 partial = [included[-1]]
@@ -163,7 +178,7 @@ def paper_plan(ws, query: str = "", current_page=None, ref_pages=None, budget: i
                 remaining += section_cost
         # 若预算被大纲完全占满，仍保留大纲本身。
     filler_chunks: list[str] = []
-    filler_header = "补充页面全文（导言/方法/结论）：\n"  # i18n-ok
+    filler_header = ("补充段落全文（导言/方法/结论）：\n" if web else "补充页面全文（导言/方法/结论）：\n")  # i18n-ok
     if remaining > 100:
         candidates = [n for n in _filling_pages(pages) if n not in included]
         if candidates:
@@ -173,7 +188,7 @@ def paper_plan(ws, query: str = "", current_page=None, ref_pages=None, budget: i
                 for number in candidates:
                     if number in included:
                         continue
-                    chunk = f"[第 {number} 页]\n{page_by_n[number].text}"
+                    chunk = f"[第 {number} {unit}]\n{page_by_n[number].text}"
                     sep = 2 if filler_chunks else 0
                     if len(chunk) + sep <= remaining:
                         filler_chunks.append(chunk)
@@ -189,12 +204,20 @@ def paper_plan(ws, query: str = "", current_page=None, ref_pages=None, budget: i
     body = "\n\n".join(body_parts)
     included_sorted = sorted(set(included))
     remaining_pages = [number for number in all_numbers if number not in included_sorted]
-    label = (f"PDF 原文较长（共 {len(pages)} 页，正文 {total_text} 字，超过上下文预算）。"
-             f"已附入页面：{_page_phrase(included_sorted)}；未附入页面：{_page_phrase(remaining_pages)}。")
-    if partial:
-        label += f"其中{_page_phrase(partial)}为节选。"  # i18n-ok
-    label += (f"可用 Read/Grep 查看当前目录的 {hint}（每页一个文件，路径格式 extract/page-NNN.txt）；"
-              "未附入页面和省略部分不能视为已读。")
+    if web:
+        label = (f"网页正文较长（共 {len(pages)} 段，正文 {total_text} 字，超过上下文预算）。"
+                 f"已附入段落：{_page_phrase(included_sorted, unit)}；未附入段落：{_page_phrase(remaining_pages, unit)}。")
+        if partial:
+            label += f"其中{_page_phrase(partial, unit)}为节选。"  # i18n-ok
+        label += (f"可用 Read/Grep 查看当前目录的 {hint}（每段一个文件，路径格式 extract/page-NNN.txt）；"
+                  "未附入段落和省略部分不能视为已读。")
+    else:
+        label = (f"PDF 原文较长（共 {len(pages)} 页，正文 {total_text} 字，超过上下文预算）。"
+                 f"已附入页面：{_page_phrase(included_sorted, unit)}；未附入页面：{_page_phrase(remaining_pages, unit)}。")
+        if partial:
+            label += f"其中{_page_phrase(partial, unit)}为节选。"  # i18n-ok
+        label += (f"可用 Read/Grep 查看当前目录的 {hint}（每页一个文件，路径格式 extract/page-NNN.txt）；"
+                  "未附入页面和省略部分不能视为已读。")
     full_pages = [n for n in included_sorted if n not in partial]
     return {"text": label + "：\n\n" + body, "pages": full_pages, "completion": ""}
 
@@ -204,6 +227,7 @@ def followup_plan(ws, query: str = "", current_page=None, ref_pages=None, seen_p
     pages = paper_text.load_pages(ws)
     if not pages:
         return {"text": "", "pages": []}
+    web, unit = _source_info(ws)
     if sum(len(page.text) for page in pages) <= paper_budget:
         # 短文第一次提问已附全部页面，追问不再重复。
         return {"text": "", "pages": []}
@@ -217,11 +241,12 @@ def followup_plan(ws, query: str = "", current_page=None, ref_pages=None, seen_p
     order: list[int] = []
     chunks: list[str] = []
     budget = min(paper_budget, followup_budget)
-    header = "本轮新命中的页面原文（此前未附入）：\n"  # i18n-ok
+    header = ("本轮新命中的网页段落原文（此前未附入）：\n" if web
+              else "本轮新命中的页面原文（此前未附入）：\n")  # i18n-ok
     remaining = budget - len(header)
     clipped = False
     if hits:
-        remaining, clipped = _add_pdf_chunks(chunks, order, page_by_n, hits, remaining)
+        remaining, clipped = _add_pdf_chunks(chunks, order, page_by_n, hits, remaining, unit=unit)
     if not chunks:
         return {"text": "", "pages": []}
     full_order = order[:-1] if clipped and order else order
