@@ -37,24 +37,45 @@ function isolateSession(session, source, offline = false) {
     try { Promise.resolve(session.setProxy({ mode: 'system' })).catch(() => {}); } catch { /* Optional in tests. */ }
   }
   const resolving = new Map();
+  const hostCache = new Map();
+  const CACHE_TTL_OK = 60_000;
+  const CACHE_TTL_FAIL = 5_000;
+  const CACHE_MAX = 512;
+
+  function cacheSet(host, allowed) {
+    if (hostCache.size >= CACHE_MAX) hostCache.delete(hostCache.keys().next().value);
+    hostCache.set(host, { allowed, expires: Date.now() + (allowed ? CACHE_TTL_OK : CACHE_TTL_FAIL) });
+    return allowed;
+  }
+
+  function isProxyRoute(raw) {
+    const first = String(raw || '').split(';').map(r => r.trim()).find(Boolean) || '';
+    return /^(PROXY|HTTPS|HTTP|SOCKS|SOCKS4|SOCKS5)\s+\S+:\d+$/i.test(first);
+  }
+
   function canResolve(url) {
     if (typeof session.resolveHost !== 'function') return Promise.resolve(true);
     const host = url.hostname;
+    const cached = hostCache.get(host);
+    if (cached && cached.expires > Date.now()) return Promise.resolve(cached.allowed);
     if (!resolving.has(host)) {
-      const pending = session.resolveHost(host)
-        .then(async ({ endpoints }) => {
-          const addresses = endpoints.map(endpoint => endpoint.address);
-          if (!addresses.length) return false;
-          if (addresses.every(publicAddress)) return true;
-          // 系统代理有时会合成 DNS 记录。仅当 Chromium 的所有连接都经过本地代理时，
-          // 才接受这类记录使用的 IPv4 基准测试网段。
-          const fake = /^198\.(18|19)\./;
-          if (!addresses.some(address => fake.test(address)) ||
-              !addresses.every(address => publicAddress(address) || fake.test(address) || /^fdfe:dcba:9876:/i.test(address))) return false;
-          const routes = (await session.resolveProxy(url.href)).split(';').map(route => route.trim());
-          return routes.every(route => /^(PROXY|HTTPS|SOCKS5) (127\.0\.0\.1|localhost|\[::1\]):\d+$/i.test(route));
+      const pending = Promise.resolve()
+        .then(async () => {
+          // 已经通过 publicHost() 排除了本机与私网地址；若系统代理接管该域名，
+          // 直接交给代理远端解析，避免每个视频切片/图片都被慢速或污染的本机 DNS 卡住。
+          if (typeof session.resolveProxy === 'function') {
+            try {
+              const route = await session.resolveProxy(url.href);
+              if (isProxyRoute(route)) return cacheSet(host, true);
+            } catch { /* fall through to direct host check */ }
+          }
+          const { endpoints } = await session.resolveHost(host);
+          const addresses = (endpoints || []).map(endpoint => endpoint.address);
+          if (!addresses.length) return cacheSet(host, false);
+          if (addresses.every(publicAddress)) return cacheSet(host, true);
+          return cacheSet(host, false);
         })
-        .catch(() => false)
+        .catch(() => cacheSet(host, false))
         .finally(() => resolving.delete(host));
       resolving.set(host, pending);
     }

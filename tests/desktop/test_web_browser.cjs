@@ -176,6 +176,36 @@ test("isolateSession removes the same-origin lock, enables system proxy, and blo
   assert.equal(await check({ url: "https://example.com/post", resourceType: "mainFrame", method: "POST" }), true);
 });
 
+test("isolateSession caches host resolution and bypasses slow local DNS when routed via proxy", async () => {
+  let resolveCount = 0;
+  const directSession = fakeSession("direct");
+  directSession.resolveProxy = async () => "DIRECT";
+  directSession.resolveHost = async () => {
+    resolveCount += 1;
+    return { endpoints: [{ address: "93.184.216.34" }] };
+  };
+  isolateSession(directSession, "https://example.com/article");
+  const directCheck = url => new Promise(resolve => directSession.filters[0]({ url, resourceType: "media", method: "GET" }, r => resolve(r.cancel)));
+  assert.equal(await directCheck("https://cdn.example.com/seg1.ts"), false);
+  assert.equal(await directCheck("https://cdn.example.com/seg2.ts"), false);
+  assert.equal(await directCheck("https://cdn.example.com/seg3.ts"), false);
+  assert.equal(resolveCount, 1);
+
+  let proxyResolveCount = 0;
+  const proxySession = fakeSession("proxied");
+  proxySession.resolveProxy = async () => "PROXY 127.0.0.1:7897; DIRECT";
+  proxySession.resolveHost = async () => {
+    proxyResolveCount += 1;
+    throw new Error("local DNS blocked");
+  };
+  isolateSession(proxySession, "https://example.com/article");
+  const proxyCheck = url => new Promise(resolve => proxySession.filters[0]({ url, resourceType: "media", method: "GET" }, r => resolve(r.cancel)));
+  assert.equal(await proxyCheck("https://stream.mux.com/video.m3u8"), false);
+  assert.equal(proxyResolveCount, 0);
+  // Private/localhost URLs are still blocked before proxy check.
+  assert.equal(await proxyCheck("http://127.0.0.1:8765/api/library"), true);
+});
+
 test("web controller allows public navigation, converts new windows, blocks dangerous schemes, and broadcasts state", async t => {
   const h = harness();
   const state = await h.invoke("noetis:web-open", ID);
