@@ -14,6 +14,19 @@ class FsRetryTest(unittest.TestCase):
         with patch.object(fs_retry.os, 'name', 'nt'), patch.object(fs_retry.time, 'sleep'):
             self.assertEqual(fs_retry.retry_write(operation), 42)
 
+    def test_transient_access_denied_recovers(self):
+        # Windows reports EACCES briefly while another thread's lock file is being deleted.
+        operation = Mock(side_effect=[PermissionError(errno.EACCES, 'delete pending'), 42])
+        with patch.object(fs_retry.os, 'name', 'nt'), patch.object(fs_retry.time, 'sleep'):
+            self.assertEqual(fs_retry.retry_write(operation), 42)
+
+    def test_posix_access_denied_is_not_retried(self):
+        operation = Mock(side_effect=PermissionError(errno.EACCES, 'denied'))
+        with patch.object(fs_retry.os, 'name', 'posix'):
+            with self.assertRaises(PermissionError):
+                fs_retry.retry_write(operation)
+        self.assertEqual(operation.call_count, 1)
+
     def test_persistent_error_is_reported_after_bounded_retries(self):
         operation = Mock(side_effect=OSError(errno.EINVAL, 'invalid path'))
         with patch.object(fs_retry.os, 'name', 'nt'), patch.object(fs_retry.time, 'sleep'):
