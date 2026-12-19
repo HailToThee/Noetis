@@ -77,6 +77,7 @@ function loadInteractiveWeb() {
   rects.set("#pdfInspector", { x: 800, y: 94, top: 94, bottom: 800, left: 800, right: 1200, width: 400, height: 706 });
   let overlay = null;
   const PR = {
+    pid: "abcdef123456",
     state: { paper: { meta: { source_type: "web", live_url: "https://example.com/a" } } },
     store: { mode: "server" },
     ls: { get: () => null, set() {} },
@@ -90,32 +91,38 @@ function loadInteractiveWeb() {
     addEventListener() {},
   };
   document.body.getBoundingClientRect = () => ({ x: 0, y: 0 });
+  const repos = [];
   const window = {
     PR,
     innerWidth: 1200,
     innerHeight: 800,
     frameElement: { getBoundingClientRect: () => ({ x: 0, y: 24 }) },
     addEventListener() {},
-    parent: {},
+    parent: { noetisLiveTabs: { reposition(id) { repos.push(id); } } },
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../../noetis/web/js/reader/interactive-web.js"), "utf8"), {
     window, document, URL, ResizeObserver: class { observe() {} disconnect() {} },
     MutationObserver: class { observe() {} disconnect() {} },
     requestAnimationFrame: fn => fn(),
   });
-  return { PR, body, bar, toolbar, inspector, setOverlay(value) { overlay = value; } };
+  return { PR, body, bar, toolbar, inspector, repos, setOverlay(value) { overlay = value; } };
 }
 
-test("inlineWebBounds uses the inspector width and top bars and hides under overlays", () => {
+test("inlineWebBounds uses the inspector width and only counts an open toolbar", () => {
   const h = loadInteractiveWeb();
   assert.equal(h.PR.inlineWebBounds(), null);
   h.body.classList.add("web-inline");
   assert.deepEqual({ ...h.PR.inlineWebBounds() }, { x: 0, y: 24 + 50, width: 1200, height: 800 - 50 });
   h.toolbar.hidden = false;
+  assert.deepEqual({ ...h.PR.inlineWebBounds() }, { x: 0, y: 24 + 50, width: 1200, height: 800 - 50 }, "collapsed toolbar does not reserve 44px");
+  h.body.classList.add("web-toolbar-open");
   assert.deepEqual({ ...h.PR.inlineWebBounds() }, { x: 0, y: 24 + 94, width: 1200, height: 800 - 94 });
   h.inspector.classList.add("open");
   h.body.classList.add("pdf-inspector-open");
   assert.deepEqual({ ...h.PR.inlineWebBounds() }, { x: 0, y: 24 + 94, width: 800, height: 800 - 94 });
+  h.body.classList.remove("web-toolbar-open");
+  assert.deepEqual({ ...h.PR.inlineWebBounds() }, { x: 0, y: 24 + 50, width: 800, height: 800 - 50 });
+  h.body.classList.add("web-toolbar-open");
   h.setOverlay({});
   assert.equal(h.PR.inlineWebBounds(), null, "dialogs/modals hide the native web view");
   h.setOverlay(null);
@@ -126,33 +133,69 @@ test("inlineWebBounds uses the inspector width and top bars and hides under over
   assert.equal(h.PR.inlineWebBounds(), null);
 });
 
+test("syncWebBounds recomputes the bounds and repositions the native view", () => {
+  const h = loadInteractiveWeb();
+  h.body.classList.add("web-inline");
+  h.PR.syncWebBounds();
+  assert.deepEqual(h.repos, ["abcdef123456"]);
+  assert.equal(typeof h.PR.syncWebBounds, "function");
+});
+
 function loadWebShell({ inline = true } = {}) {
   const events = new Map();
-  const calls = { bar: [], hideBar: 0, translate: [], chat: [], notes: [], toast: [], clipboard: [], fetch: [] };
+  const calls = { bar: [], hideBar: 0, translate: [], chat: [], notes: [], toast: [], clipboard: [], fetch: [], syncBounds: 0, repositions: [] };
   const elements = new Map();
+  const classList = (initial = []) => {
+    const set = new Set(initial);
+    return {
+      add(...names) { names.forEach(name => set.add(name)); },
+      remove(...names) { names.forEach(name => set.delete(name)); },
+      toggle(name, force) { const on = force == null ? !set.has(name) : !!force; on ? set.add(name) : set.delete(name); return on; },
+      contains(name) { return set.has(name); },
+    };
+  };
+  const eventElement = extra => {
+    const listeners = new Map();
+    return Object.assign({
+      listeners,
+      addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
+      dispatch(type, event = {}) { for (const fn of listeners.get(type) || []) fn(event); },
+      contains(node) { return node === this; },
+    }, extra);
+  };
   const body = {
     children: [],
+    classList: classList(),
     append(el) { this.children.push(el); if (el.id) elements.set("#" + el.id, el); },
+    contains(node) { return node === this; },
   };
   const document = {
     body,
-    documentElement: { dataset: { theme: "light" } },
+    documentElement: { lang: "zh-CN", dataset: { theme: "warm", target: "zh" } },
     activeElement: null,
     createElement(tag) {
-      const el = {
+      return {
         tagName: tag.toUpperCase(), style: {}, id: "", className: "", innerHTML: "",
         offsetWidth: 0, offsetHeight: 0,
         get firstElementChild() { return { offsetWidth: 280, offsetHeight: 44 }; },
       };
-      return el;
     },
     addEventListener() {},
+    getElementById(id) { return elements.get("#" + id) || null; },
   };
-  const toolbar = { hidden: true, classList: { toggle() {}, setAttribute() {} }, querySelector: () => null, addEventListener() {} };
-  const address = { value: "", readOnly: false, addEventListener() {}, focus() {}, blur() {} };
+  const webToolbar = eventElement({ hidden: true, classList: classList(), querySelector: () => null, setAttribute() {} });
+  const topbar = eventElement({});
+  const address = eventElement({ value: "", readOnly: false });
   const status = { textContent: "" };
-  const form = { addEventListener() {} };
-  const known = new Map([["#webToolbar", toolbar], ["#webAddress", address], ["#webStatus", status], ["#webAddressForm", form]]);
+  const form = eventElement({});
+  webToolbar.contains = node => node === webToolbar || node === address;
+  const known = new Map([["#webToolbar", webToolbar], ["#webAddress", address], ["#webStatus", status],
+    ["#webAddressForm", form], ["#bar", topbar]]);
+  const fonts = {
+    "--reader-zh": '"Reader Serif", serif',
+    "--reader-en": '"Reader En", serif',
+    "--ui": '"Reader UI", sans-serif',
+  };
   const PR = {
     pid: "abcdef123456",
     state: { paper: { meta: { source_type: "web", title_en: "Web Article", title_zh: "", url: "https://example.com/a",
@@ -160,6 +203,7 @@ function loadWebShell({ inline = true } = {}) {
     store: { mode: "server" },
     t: (text, vars) => vars ? text.replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? "") : text,
     esc: value => String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"),
+    icon: () => "",
     ls: { get: () => null, set() {} },
     $: selector => known.get(selector) || elements.get(selector) || null,
     on(name, fn) { if (!events.has(name)) events.set(name, []); events.get(name).push(fn); },
@@ -168,6 +212,8 @@ function loadWebShell({ inline = true } = {}) {
     toast: message => calls.toast.push(message),
     inlineBounds: () => ({ x: 0, y: 94, width: 900, height: 700 }),
     inlineWebBounds: () => ({ x: 0, y: 94, width: 900, height: 700 }),
+    syncWebBounds() { calls.syncBounds += 1; },
+    syncInlineWeb() { calls.syncInline = (calls.syncInline || 0) + 1; return true; },
     pdfInlineTranslate: { get: () => inline },
     fetchSelectionTranslation: (quote, page, force) => {
       calls.fetch.push({ quote, page, force });
@@ -197,19 +243,21 @@ function loadWebShell({ inline = true } = {}) {
       return { ok: true, deduped: true, synced: { chunks: 2, chars: 100, title: "Web Article", url: "https://example.com/a", synced_at: "2026-01-01T00:00:00.000Z" } };
     },
   };
+  const parent = { noetisLiveTabs: { reposition(id) { calls.repositions.push(id); } } };
   const window = {
     PR,
-    parent: null,
+    parent,
     noetisDesktop: {},
     noetisWeb: webBridge,
     open() {},
   };
-  window.parent = window;
+  const getComputedStyle = () => ({ getPropertyValue: name => fonts[name] || "" });
   const navigator = { clipboard: { writeText: async text => { calls.clipboard.push(text); } } };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../../noetis/web/js/reader/web-shell.js"), "utf8"), {
-    window, document, navigator, URL, Promise, setTimeout, clearTimeout,
+    window, document, navigator, URL, Promise, setTimeout, clearTimeout, getComputedStyle,
+    requestAnimationFrame: fn => fn(),
   });
-  return { PR, calls, events, toolbar, address, status };
+  return { PR, calls, events, toolbar: webToolbar, webToolbar, topbar, address, status, body, document, webBridge, fonts };
 }
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -230,6 +278,11 @@ test("web selection bar shows actions, inline translation, and routes to transla
   assert.match(h.calls.bar[0].html, /data-web-action="note"/);
   assert.match(h.calls.bar[0].html, /data-web-action="copy"/);
   assert.match(h.calls.bar[0].html, /正在翻译/);
+  assert.equal(h.calls.bar[0].lang, "zh-CN");
+  assert.equal(h.calls.bar[0].target, "zh");
+  assert.deepEqual({ ...h.calls.bar[0].fonts }, {
+    zh: '"Reader Serif", serif', en: '"Reader En", serif', ui: '"Reader UI", sans-serif',
+  });
   h.calls.resolveTranslation("已翻译的句子。");
   await flush();
   assert.equal(h.calls.bar.length, 2);
@@ -366,4 +419,86 @@ test("syncInlineWeb activates native web view from view-web even without legacy 
   assert.equal(PR.syncInlineWeb(), true);
   assert.equal(body.classList.contains("web-inline"), true);
   assert.deepEqual(inlineCalls, [{ id: "a1b2c3d4e5f6", wanted: true }]);
+});
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+test("web toolbar is collapsed by default and expands on hover/focus with a 250ms close debounce", async () => {
+  const h = loadWebShell();
+  h.PR.webShell.show();
+  assert.equal(h.body.classList.contains("web-toolbar-open"), false);
+  assert.equal(h.toolbar.hidden, false);
+  h.topbar.dispatch("mouseenter");
+  assert.equal(h.body.classList.contains("web-toolbar-open"), true);
+  assert.ok(h.calls.syncBounds > 0);
+  assert.deepEqual(h.calls.repositions, [h.PR.pid]);
+  const syncCalls = h.calls.syncBounds;
+  h.topbar.dispatch("mouseleave");
+  h.toolbar.dispatch("mouseenter");
+  await sleep(280);
+  assert.equal(h.body.classList.contains("web-toolbar-open"), true, "moving into toolbar cancels close");
+  h.toolbar.dispatch("mouseleave");
+  await sleep(100);
+  assert.equal(h.body.classList.contains("web-toolbar-open"), true, "close is debounced 250ms");
+  h.toolbar.dispatch("mouseenter");
+  await sleep(200);
+  assert.equal(h.body.classList.contains("web-toolbar-open"), true, "re-entering cancels pending close");
+  h.toolbar.dispatch("mouseleave");
+  await sleep(300);
+  assert.equal(h.body.classList.contains("web-toolbar-open"), false);
+  assert.ok(h.calls.syncBounds >= syncCalls + 1);
+  assert.equal(h.calls.repositions.length, h.calls.syncBounds);
+
+  h.topbar.dispatch("focusin");
+  assert.equal(h.body.classList.contains("web-toolbar-open"), true);
+  h.topbar.dispatch("focusout", { relatedTarget: null });
+  await sleep(280);
+  assert.equal(h.body.classList.contains("web-toolbar-open"), false);
+
+  h.document.activeElement = h.address;
+  h.address.dispatch("focus");
+  h.toolbar.dispatch("focusin");
+  h.topbar.dispatch("mouseenter");
+  h.topbar.dispatch("mouseleave");
+  await sleep(300);
+  assert.equal(h.body.classList.contains("web-toolbar-open"), true, "focused address keeps toolbar open");
+  h.document.activeElement = null;
+  h.address.dispatch("blur");
+  await sleep(300);
+  assert.equal(h.body.classList.contains("web-toolbar-open"), false);
+});
+
+test("sync keeps the toolbar open while pending and closes after completion", async () => {
+  const h = loadWebShell();
+  h.PR.webShell.show();
+  assert.equal(h.body.classList.contains("web-toolbar-open"), false);
+  let resolveExtract;
+  h.webBridge.extractContent = () => new Promise(resolve => { resolveExtract = resolve; });
+  const pending = h.PR.syncWebContext({ force: true, silent: true });
+  assert.equal(h.body.classList.contains("web-toolbar-open"), true);
+  h.topbar.dispatch("mouseenter");
+  h.topbar.dispatch("mouseleave");
+  await sleep(300);
+  assert.equal(h.body.classList.contains("web-toolbar-open"), true, "active sync keeps toolbar open");
+  resolveExtract({ ok: true, synced: { chunks: 1, chars: 5, title: "T", url: "https://example.com/a", synced_at: "now" } });
+  await pending;
+  assert.equal(h.body.classList.contains("web-toolbar-open"), false);
+});
+
+test("web floating translation body styles match the PDF floating translation body", () => {
+  const panels = fs.readFileSync(path.join(__dirname, "../../noetis/web/css/reader-panels.css"), "utf8");
+  const shell = fs.readFileSync(path.join(__dirname, "../../noetis/web/css/reader-shell.css"), "utf8");
+  const declarations = (css, selector) => {
+    const match = css.match(new RegExp(selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*\\{([^}]*)\\}"));
+    assert.ok(match, selector);
+    return Object.fromEntries(match[1].split(";").map(part => part.trim()).filter(Boolean).map(part => {
+      const colon = part.indexOf(":");
+      return [part.slice(0, colon).trim(), part.slice(colon + 1).trim().replace(/\s+/g, " ")];
+    }));
+  };
+  const web = declarations(panels, ".web-sel-tr-body");
+  const pdf = declarations(shell, "#pdfselbar .pdf-sel-tr-body");
+  for (const key of ["font", "color", "background", "padding", "border-radius", "min-height", "max-height", "line-height", "font-size", "font-weight"]) {
+    assert.deepEqual(web[key], pdf[key], key);
+  }
 });

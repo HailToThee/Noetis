@@ -48,7 +48,21 @@ module.exports = function selectionOverlay({WebContentsView, ipcMain, getWindow}
     const zoom = win.webContents.getZoomFactor();
     view.webContents.setZoomFactor(zoom);
     view.setBounds(Object.fromEntries(Object.entries(next.rect).map(([key,value]) => [key,Math.round(value*zoom)])));
-    view.webContents.send("noetis:toolbar-paint", {html:next.html, theme:next.theme, token:next.token});
+    const fonts = {};
+    if (next.fonts && typeof next.fonts === "object") {
+      for (const key of ["zh", "en", "ui"]) {
+        if (typeof next.fonts[key] === "string") {
+          const value = next.fonts[key].trim().slice(0, 300);
+          if (value) fonts[key] = value;
+        }
+      }
+    }
+    view.webContents.send("noetis:toolbar-paint", {
+      html: next.html, theme: next.theme, token: next.token,
+      fonts,
+      lang: typeof next.lang === "string" ? next.lang.trim().slice(0, 32) : "",
+      target: typeof next.target === "string" ? next.target.trim().slice(0, 64) : "",
+    });
     view.setVisible(true);
   }
   ipcMain.on("noetis:toolbar-pick", (event, token, index) => {

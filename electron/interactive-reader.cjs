@@ -26,6 +26,22 @@ function selectionRuns(paper) {
   return result;
 }
 
+function cleanToolbarFonts(raw) {
+  const fonts = {};
+  if (!raw || typeof raw !== "object") return fonts;
+  for (const key of ["zh", "en", "ui"]) {
+    if (typeof raw[key] === "string") {
+      const value = raw[key].trim().slice(0, 300);
+      if (value) fonts[key] = value;
+    }
+  }
+  return fonts;
+}
+
+function cleanToolbarString(value, limit) {
+  return typeof value === "string" ? value.trim().slice(0, limit) : "";
+}
+
 function fitBounds(bounds, size, zoom) {
   if (!bounds || !['x', 'y', 'width', 'height'].every(key => Number.isFinite(bounds[key]))) return null;
   const y = Math.max(36, Math.min(size.height, Math.round(bounds.y * zoom)));
@@ -617,7 +633,10 @@ function register({ app, ipcMain, WebContentsView, session, trustedWindow, backe
     entry.webBarShown = true;
     await toolbar.show(entry.window, {
       id, token: data.token, channel: 'noetis:web-bar-pick', rect,
-      html: data.html, theme: typeof data.theme === 'string' ? data.theme : 'light',
+      html: data.html, theme: typeof data.theme === 'string' ? data.theme.slice(0, 32) : 'light',
+      fonts: cleanToolbarFonts(data.fonts),
+      lang: cleanToolbarString(data.lang, 32),
+      target: cleanToolbarString(data.target, 64),
     });
     return true;
   });

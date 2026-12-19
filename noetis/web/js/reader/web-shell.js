@@ -22,6 +22,53 @@
   let barVisible = false;
   let inlineSeq = 0;
   let syncing = false;
+  let toolbarOpen = false;
+  let toolbarHover = false;
+  let webToolbarHover = false;
+  let addressFocused = false;
+  let toolbarCloseTimer = null;
+
+  const parentShell = () => window.parent?.noetisLiveTabs;
+  const topbar = () => PR.$("#bar");
+  const isAddressFocused = () => addressFocused;
+  const shouldKeepToolbarOpen = () => toolbarHover || webToolbarHover || isAddressFocused() || syncing;
+
+  function notifyWebBounds() {
+    if (typeof PR.syncWebBounds === "function") PR.syncWebBounds();
+    else if (typeof PR.inlineWebBounds === "function") PR.inlineWebBounds();
+    parentShell()?.reposition?.(PR.pid);
+  }
+
+  function setToolbarOpen(open) {
+    const next = !!open && isWeb();
+    if (toolbarOpen === next && document.body.classList.contains("web-toolbar-open") === next) return;
+    toolbarOpen = next;
+    document.body.classList.toggle("web-toolbar-open", next);
+    notifyWebBounds();
+  }
+
+  function clearToolbarClose() {
+    if (toolbarCloseTimer == null) return;
+    clearTimeout(toolbarCloseTimer);
+    toolbarCloseTimer = null;
+  }
+
+  function scheduleToolbarClose() {
+    clearToolbarClose();
+    toolbarCloseTimer = setTimeout(() => {
+      toolbarCloseTimer = null;
+      if (!shouldKeepToolbarOpen()) setToolbarOpen(false);
+    }, 250);
+  }
+
+  function closeToolbarNow() {
+    clearToolbarClose();
+    toolbarHover = false;
+    webToolbarHover = false;
+    if (!toolbarOpen && !document.body.classList.contains("web-toolbar-open")) return;
+    toolbarOpen = false;
+    document.body.classList.remove("web-toolbar-open");
+  }
 
   function isNative() {
     return !!(window.noetisDesktop && webBridge() && PR.store.mode === 'server' && isWeb());
@@ -42,7 +89,7 @@
     if (!bar) return;
     const show = isWeb();
     bar.hidden = !show;
-    if (!show) return;
+    if (!show) { closeToolbarNow(); return; }
     const native = isNative();
     const url = currentUrl();
     const input = address();
@@ -112,9 +159,20 @@
     top = Math.max(bounds.y + 4, top);
     lastBarHtml = html;
     barVisible = true;
+    const root = document.documentElement;
+    let computed = null;
+    try {
+      if (typeof getComputedStyle === "function") computed = getComputedStyle(root);
+      else if (typeof window.getComputedStyle === "function") computed = window.getComputedStyle(root);
+    } catch (_) { computed = null; }
+    const readFont = (name) => String(computed?.getPropertyValue?.(name) || "").trim();
+    const fonts = { zh: readFont("--reader-zh"), en: readFont("--reader-en"), ui: readFont("--ui") };
     return Promise.resolve(webBridge().bar(PR.pid, {
       token, rect: { x: Math.round(left), y: Math.round(top), width, height }, html,
-      theme: document.documentElement.dataset.theme || "light",
+      theme: root.dataset?.theme || "light",
+      fonts,
+      lang: root.lang || "zh-CN",
+      target: root.dataset?.target || "",
     })).then(ok => { if (!ok) barVisible = false; return ok; }).catch(() => { barVisible = false; return false; });
   }
 
@@ -363,6 +421,8 @@
     if (!isWeb()) return null;
     if (syncing) return null;
     syncing = true;
+    clearToolbarClose();
+    setToolbarOpen(true);
     setStatus(PR.t("正在同步正文…"));
     try {
       let result;
@@ -401,6 +461,8 @@
       throw error;
     } finally {
       syncing = false;
+      if (shouldKeepToolbarOpen()) clearToolbarClose();
+      else setToolbarOpen(false);
     }
   };
 
@@ -409,6 +471,36 @@
     mounted = true;
     const bar = toolbar();
     if (!bar) return;
+    const top = topbar();
+    const openOnHover = () => { clearToolbarClose(); setToolbarOpen(true); };
+    top?.addEventListener("mouseenter", () => { toolbarHover = true; openOnHover(); });
+    top?.addEventListener("mouseleave", () => { toolbarHover = false; scheduleToolbarClose(); });
+    bar.addEventListener("mouseenter", () => { webToolbarHover = true; openOnHover(); });
+    bar.addEventListener("mouseleave", () => { webToolbarHover = false; scheduleToolbarClose(); });
+    const input = address();
+    addressFocused = !!input && document.activeElement === input;
+    const onFocusIn = () => {
+      if (input && document.activeElement === input) addressFocused = true;
+      openOnHover();
+    };
+    const onFocusOut = (event) => {
+      if (event?.target === input) addressFocused = false;
+      const next = event?.relatedTarget;
+      if (next && (top?.contains?.(next) || bar?.contains?.(next))) return;
+      scheduleToolbarClose();
+    };
+    const onAddressFocus = () => { addressFocused = true; openOnHover(); };
+    const onAddressBlur = () => { addressFocused = false; scheduleToolbarClose(); };
+    top?.addEventListener("focusin", onFocusIn);
+    top?.addEventListener("focusout", onFocusOut);
+    bar.addEventListener("focusin", onFocusIn);
+    bar.addEventListener("focusout", onFocusOut);
+    if (input) {
+      input.addEventListener("focus", onAddressFocus);
+      input.addEventListener("focusin", onAddressFocus);
+      input.addEventListener("blur", onAddressBlur);
+      input.addEventListener("focusout", onAddressBlur);
+    }
     bar.addEventListener("click", async (event) => {
       const button = event.target.closest("[data-web]");
       if (!button || button.disabled) return;
@@ -453,12 +545,17 @@
     show() {
       bindToolbar();
       updateToolbar();
+      if (isWeb() && !toolbarOpen) document.body.classList.remove("web-toolbar-open");
       if (isWeb() && currentUrl() && document.activeElement !== address()) {
         const input = address();
         if (input && !input.value) input.value = currentUrl();
       }
       // Ask the native view to attach once the shell classes are in place.
-      if (isWeb()) requestAnimationFrame(() => PR.syncInlineWeb?.());
+      if (isWeb()) {
+        const attach = () => PR.syncInlineWeb?.();
+        if (typeof requestAnimationFrame === "function") requestAnimationFrame(attach);
+        else attach();
+      }
     },
     refresh() { updateToolbar(); },
   };

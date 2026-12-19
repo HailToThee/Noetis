@@ -1,7 +1,7 @@
 /* Integrated web reading shell: toolbar, snapshot fallback and PDF-only UI hiding. */
 :root { --web-toolbar-h: 44px; }
 #webToolbar { display: none; }
-body.view-web #webToolbar:not([hidden]) {
+body.view-web.web-toolbar-open #webToolbar:not([hidden]) {
   position: fixed; left: 0; right: 0; top: var(--bar-h); height: var(--web-toolbar-h);
   z-index: 48; display: flex; align-items: center; gap: 6px; padding: 0 10px;
   background: var(--surface); border-bottom: 1px solid var(--rule);
@@ -17,6 +17,10 @@ body.view-web #webToolbar:not([hidden]) {
 @keyframes web-spin { to { transform: rotate(360deg); } }
 
 body.view-web #webSnapshot {
+  margin-top: var(--bar-h);
+  min-height: calc(100vh - var(--bar-h));
+}
+body.view-web.web-toolbar-open #webSnapshot {
   margin-top: calc(var(--bar-h) + var(--web-toolbar-h));
   min-height: calc(100vh - var(--bar-h) - var(--web-toolbar-h));
 }
@@ -27,7 +31,8 @@ body.view-web #pageview,
 body.view-web .view-tools,
 body.view-web .pgmark,
 body.view-web #bar [data-act="pages"] { display: none !important; }
-body.view-web #pdfInspector { top: calc(var(--bar-h) + var(--web-toolbar-h)); }
+body.view-web #pdfInspector { top: var(--bar-h); }
+body.view-web.web-toolbar-open #pdfInspector { top: calc(var(--bar-h) + var(--web-toolbar-h)); }
 body.view-web #pdfInspector:not(.open) { display: none; }
 .info-web-sync { padding: 0 12px 10px; border-top: 1px solid var(--rule); margin-top: 2px; font: 12px/1.6 var(--ui); color: var(--ink-2); }
 .info-web-sync-row { padding: 8px 0 3px; }
@@ -38,7 +43,8 @@ body.view-web #pdfInspector:not(.open) { display: none; }
 body.view-web.web-inline #webSnapshot { display: none; }
 body.view-web.web-inline { overflow: hidden; }
 
-#webSnapshot { display: block; border: 0; width: 100%; min-height: calc(100vh - var(--bar-h) - var(--web-toolbar-h)); margin-top: calc(var(--bar-h) + var(--web-toolbar-h)); background: white; }
+#webSnapshot { display: block; border: 0; width: 100%; min-height: calc(100vh - var(--bar-h)); margin-top: var(--bar-h); background: white; }
+body.web-toolbar-open #webSnapshot { margin-top: calc(var(--bar-h) + var(--web-toolbar-h)); min-height: calc(100vh - var(--bar-h) - var(--web-toolbar-h)); }
 #webSnapshot[hidden], .web-inline #webSnapshot { display: none; }
 body.web-inline { overflow: hidden; }
 .web-inline #selbar[data-live] { visibility: hidden; }

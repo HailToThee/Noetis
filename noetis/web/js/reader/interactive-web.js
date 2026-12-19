@@ -42,7 +42,9 @@
     const bar = PR.$("#bar");
     const toolbar = PR.$("#webToolbar");
     const barBottom = bar ? bar.getBoundingClientRect().bottom : 0;
-    const toolbarBottom = toolbar && !toolbar.hidden ? toolbar.getBoundingClientRect().bottom : 0;
+    const toolbarVisible = !!(toolbar && !toolbar.hidden && body.classList.contains("web-toolbar-open"));
+    const toolbarBottom = toolbarVisible && typeof toolbar.getBoundingClientRect === "function"
+      ? toolbar.getBoundingClientRect().bottom : 0;
     const top = Math.max(0, barBottom, toolbarBottom);
     const inspector = PR.$("#pdfInspector");
     const inspectorOpen = !!inspector && (inspector.classList.contains('open') || body.classList.contains('pdf-inspector-open'));
@@ -52,20 +54,30 @@
     return { x: frame.x, y: frame.y + top, width, height: Math.max(0, window.innerHeight - top) };
   };
 
+  function applyBounds(force = false) {
+    if (!body.classList.contains("web-inline")) return;
+    const next = PR.inlineWebBounds();
+    const sig = next ? [Math.round(next.x), Math.round(next.y), Math.round(next.width), Math.round(next.height)].join(",") : "hidden";
+    if (!force && sig === lastBoundsSig) return;
+    lastBoundsSig = sig;
+    PR.onWebBoundsChanged?.();
+    shell()?.reposition?.(PR.pid);
+  }
+
   function updateBounds() {
-    if (scheduled || !body.classList.contains('web-inline')) return;
+    if (scheduled || !body.classList.contains("web-inline")) return;
     scheduled = true;
     requestAnimationFrame(() => {
       scheduled = false;
-      if (!body.classList.contains('web-inline')) return;
-      const next = PR.inlineWebBounds();
-      const sig = next ? [Math.round(next.x), Math.round(next.y), Math.round(next.width), Math.round(next.height)].join(",") : "hidden";
-      if (sig === lastBoundsSig) return;
-      lastBoundsSig = sig;
-      PR.onWebBoundsChanged?.();
-      shell().reposition(PR.pid);
+      if (!body.classList.contains("web-inline")) return;
+      applyBounds();
     });
   }
+
+  PR.syncWebBounds = () => {
+    scheduled = false;
+    applyBounds(true);
+  };
 
   function watch() {
     if (watching) return;

@@ -330,3 +330,43 @@ test("extractContent uploads web-context, dedupes unchanged URL+text, and auto-e
   assert.equal(h.posts.filter(item => item.endpoint === `/api/p/${ID}/web-context`).length, 3);
   await h.invoke("noetis:web-close", ID);
 });
+
+test("web selection bar forwards computed fonts, language, and target to the overlay", async () => {
+  const h = harness();
+  await h.invoke("noetis:web-open", ID);
+  await h.invoke("noetis:web-display", ID, { x: 0, y: 94, width: 1000, height: 700 });
+  const contents = h.views.at(-1).webContents;
+  contents.url = "https://example.com/article";
+  contents.emit("dom-ready");
+  contents.ipc.emit("noetis:web-selection", { senderFrame: contents.mainFrame }, {
+    quote: "Selected words", context: "Surrounding sentence.", url: "https://example.com/article",
+    title: "Article", rect: { x: 10, y: 20, width: 80, height: 16 },
+  });
+  const token = h.window.webContents.sent.filter(args => args[0] === "noetis:web-selection").at(-1)[1].token;
+  const before = h.views.length;
+  const ok = await h.invoke("noetis:web-bar", ID, {
+    token, rect: { x: 10, y: 20, width: 320, height: 72 }, html: "<div>bar</div>",
+    theme: "warm", lang: "zh-Hant", target: "zh",
+    fonts: { zh: '"Custom", serif', en: '"Custom En", serif', ui: '"Custom UI", sans-serif', bad: 123 },
+  });
+  assert.equal(ok, true);
+  assert.equal(h.views.length, before + 1);
+  const overlay = h.views.at(-1);
+  const paint = overlay.webContents.sent.filter(args => args[0] === "noetis:toolbar-paint").at(-1)[1];
+  assert.deepEqual({ ...paint.fonts }, { zh: '"Custom", serif', en: '"Custom En", serif', ui: '"Custom UI", sans-serif' });
+  assert.equal(paint.lang, "zh-Hant");
+  assert.equal(paint.target, "zh");
+  assert.equal(paint.theme, "warm");
+  assert.equal(paint.html, "<div>bar</div>");
+
+  const long = "x".repeat(400);
+  await h.invoke("noetis:web-bar", ID, {
+    token, rect: { x: 10, y: 20, width: 320, height: 72 }, html: "<div>bar2</div>", theme: "dark",
+    lang: "en", target: "en", fonts: { zh: long, en: 5, ui: '"UI", sans-serif' },
+  });
+  const paint2 = overlay.webContents.sent.filter(args => args[0] === "noetis:toolbar-paint").at(-1)[1];
+  assert.equal(paint2.fonts.zh.length, 300);
+  assert.equal("en" in paint2.fonts, false);
+  assert.equal(paint2.fonts.ui, '"UI", sans-serif');
+  assert.equal(paint2.theme, "dark");
+});

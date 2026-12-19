@@ -198,7 +198,6 @@ body.pv-open .blk.pv-pair::before { background: rgba(214, 160, 40, .8); opacity:
   user-select: text; -webkit-user-select: text; cursor: text;
 }
 .web-sel-tr-body[aria-busy="true"] { color: var(--ink-3); font-size: 12.5px; }
-.web-sel-tr-body.err { color: var(--danger); }
 .web-sel-tr-foot { display: flex; align-items: center; gap: 2px; padding: 0 2px; }
 .web-sel-tr-foot button {
   display: inline-flex; align-items: center; gap: 4px;
