@@ -219,7 +219,8 @@ class KdeProxyTest(unittest.TestCase):
         def which(name):
             return "/usr/bin/kreadconfig6" if name == "kreadconfig6" else None
 
-        with patch.object(http.shutil, "which", side_effect=which), \
+        with patch.object(http.sys, "platform", "linux"), \
+                patch.object(http.shutil, "which", side_effect=which), \
                 patch.object(http.subprocess, "run", side_effect=fake_run):
             proxies, ignore = http._kde_proxies()
             self.assertEqual(proxies["http"], "http://127.0.0.1:7897")
