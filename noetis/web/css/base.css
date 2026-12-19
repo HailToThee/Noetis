@@ -53,6 +53,34 @@ html[data-target="zh-Hant"] { --serif-zh: "Source Serif 4", "Source Serif Pro", 
 html[data-target="ja"] { --serif-zh: "Noto Serif JP", "Source Han Serif JP", "Hiragino Mincho ProN", "Yu Mincho", serif; --sans-zh: "Noto Sans JP", "Hiragino Sans", "Yu Gothic UI", Meiryo, sans-serif; }
 html[data-target="ko"] { --serif-zh: "Noto Serif KR", "Source Han Serif KR", AppleMyungjo, Batang, serif; --sans-zh: "Noto Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; }
 html[data-target="en"], html[data-target="es"], html[data-target="fr"], html[data-target="de"], html[data-target="it"] { --serif-zh: "Source Serif 4", "Source Serif Pro", Charter, "Iowan Old Style", Georgia, serif; --sans-zh: "Source Sans 3", "Segoe UI", "Helvetica Neue", Arial, sans-serif; }
+:root[data-theme="warm"] {
+  color-scheme: light;
+  --bg: #f6f0e2;
+  --surface: #fbf7ee;
+  --surface-2: #ede4d1;
+  --ink: #2b241b;
+  --ink-2: #5d5142;
+  --ink-3: #8e806d;
+  --rule: #e3d9c6;
+  --rule-2: #cfc1a7;
+  --accent: #3d3124;
+  --accent-soft: rgba(61, 49, 36, .06);
+  --accent-soft-2: rgba(61, 49, 36, .12);
+  --mine: #3d3124;
+  --mine-soft: rgba(61, 49, 36, .08);
+  --danger: #b8322c;
+  --ok: #2e7d32;
+  --hl: rgba(232, 188, 78, .38);
+  --hl-yellow: rgba(232, 188, 78, .42);
+  --hl-green: rgba(122, 176, 114, .34);
+  --hl-blue: rgba(105, 154, 206, .32);
+  --hl-pink: rgba(220, 92, 92, .26);
+  --ul-yellow: #c99422; --ul-green: #548f4c; --ul-blue: #467bb8; --ul-pink: #c6453e;
+  --hl-q: rgba(61, 49, 36, .10);
+  --focus: rgba(61, 49, 36, .05);
+  --shadow: 0 1px 2px rgba(60, 44, 24, .06), 0 8px 24px rgba(60, 44, 24, .09);
+  --shadow-lg: 0 2px 6px rgba(60, 44, 24, .08), 0 24px 60px rgba(60, 44, 24, .16);
+}
 :root[data-theme="dark"] {
   color-scheme: dark;
   --bg: #121212;

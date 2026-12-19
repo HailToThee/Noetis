@@ -51,6 +51,8 @@ body.view-original #originalMain { display: block; }
   background: #ffffff;
   pointer-events: none; user-select: none;
 }
+:root[data-theme="warm"] .om-page { background: #fbf7ee; }
+:root[data-theme="warm"] .om-page canvas { background: #fbf7ee; filter: sepia(0.14) saturate(0.95) brightness(0.985); }
 .om-page .pdf-text-layer {
   position: absolute; inset: 0; overflow: clip; z-index: 3;
   line-height: 1; letter-spacing: normal; word-spacing: normal; text-size-adjust: none;

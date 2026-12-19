@@ -394,8 +394,12 @@ window.PR = window.PR || {};
     return data;
   };
 
-  /* 主题：文献库和阅读页共用 */
+  /* 主题：文献库和阅读页共用（浅色 / 米黄色 / 深色 / 跟随系统） */
   PR.applyTheme = function (theme) {
+    if (theme === "warm") {
+      document.documentElement.dataset.theme = "warm";
+      return;
+    }
     const dark = theme === "dark" || (theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
     document.documentElement.dataset.theme = dark ? "dark" : "light";
   };

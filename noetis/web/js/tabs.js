@@ -22,6 +22,7 @@
   }
   const t = text => window.PR?.t(text) || text;
   const SUN_PATH = "M10 13.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM10 2v1.6M10 16.4V18M2 10h1.6M16.4 10H18M4.3 4.3l1.2 1.2M14.5 14.5l1.2 1.2M15.7 4.3l-1.2 1.2M5.5 14.5l-1.2 1.2";
+  const WARM_PATH = "M4 4.5A2.5 2.5 0 0 1 6.5 3H10v13.5H6.5A2.5 2.5 0 0 0 4 18V4.5zM16 4.5A2.5 2.5 0 0 0 13.5 3H10v13.5h3.5A2.5 2.5 0 0 1 16 18V4.5z";
   const MOON_PATH = "M16.5 12.3A7 7 0 0 1 7.7 3.5a7 7 0 1 0 8.8 8.8z";
   const shellThemeBtn = document.querySelector("#shellThemeBtn");
   const shellLangBtn = document.querySelector("#shellLangBtn");
@@ -30,9 +31,10 @@
   const shellBrand = document.querySelector("#shellBrand");
   function paintShellTheme() {
     if (!shellThemeBtn) return;
-    const isDark = document.documentElement.dataset.theme === "dark";
-    shellThemeBtn.innerHTML = '<svg class="i sm" viewBox="0 0 20 20" aria-hidden="true"><path d="' + (isDark ? SUN_PATH : MOON_PATH) + '"/></svg>';
-    const label = isDark ? t("换成浅色") : t("换成深色");
+    const mode = document.documentElement.dataset.theme || "light";
+    const path = mode === "dark" ? SUN_PATH : mode === "warm" ? MOON_PATH : WARM_PATH;
+    shellThemeBtn.innerHTML = '<svg class="i sm" viewBox="0 0 20 20" aria-hidden="true"><path d="' + path + '"/></svg>';
+    const label = mode === "dark" ? t("换成浅色") : mode === "warm" ? t("换成深色") : t("换成米黄色");
     shellThemeBtn.title = label;
     shellThemeBtn.setAttribute("aria-label", label);
   }
@@ -233,7 +235,8 @@
   if (shellThemeBtn) {
     paintShellTheme();
     shellThemeBtn.onclick = () => {
-      const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      const cur = document.documentElement.dataset.theme || "light";
+      const next = cur === "light" ? "warm" : cur === "warm" ? "dark" : "light";
       document.documentElement.dataset.theme = next;
       paintShellTheme();
       try {

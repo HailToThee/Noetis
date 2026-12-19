@@ -26,7 +26,7 @@
 <link rel="stylesheet" href="/web/css/usage.css">
 <link rel="stylesheet" href="/web/css/reader-dock.css">
 <link rel="stylesheet" href="/web/css/reader-shell.css">
-<script>try{var p=JSON.parse(localStorage.getItem("noetis-prefs")||"{}");var d=p.theme==="dark"||(p.theme!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light"}catch(e){}</script>
+<script>try{var p=JSON.parse(localStorage.getItem("noetis-prefs")||"{}");document.documentElement.dataset.theme=p.theme==="warm"?"warm":(p.theme==="dark"||(p.theme!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches))?"dark":"light"}catch(e){}</script>
 </head>
 <body>
 <script>try{if(window.parent!==window&&/\/tabs\.html$/.test(window.parent.location.pathname))document.body.classList.add("in-tabs-shell")}catch(e){}</script>

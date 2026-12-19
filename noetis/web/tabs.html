@@ -6,7 +6,7 @@
   <title>Noetis</title>
   <link rel="stylesheet" href="/web/css/base.css">
   <link rel="stylesheet" href="/web/css/tabs.css">
-  <script>try{var p=JSON.parse(localStorage.getItem("noetis-prefs")||"{}");var d=p.theme==="dark"||(p.theme!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light"}catch(e){}</script>
+  <script>try{var p=JSON.parse(localStorage.getItem("noetis-prefs")||"{}");document.documentElement.dataset.theme=p.theme==="warm"?"warm":(p.theme==="dark"||(p.theme!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches))?"dark":"light"}catch(e){}</script>
 </head>
 <body>
   <div class="window-bar" id="windowBar">
