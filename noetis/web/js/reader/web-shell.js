@@ -26,12 +26,34 @@
   let toolbarHover = false;
   let webToolbarHover = false;
   let addressFocused = false;
+  let toolbarOpenTimer = null;
   let toolbarCloseTimer = null;
+  let toolbarAnimFrame = null;
+  let toolbarProgress = 0;
+  let lastRenderedOffset = 0;
+
+  const TOOLBAR_OPEN_DELAY = 90;
+  const TOOLBAR_CLOSE_DELAY = 250;
+  const TOOLBAR_OPEN_MS = 280;
+  const TOOLBAR_CLOSE_MS = 220;
 
   const parentShell = () => window.parent?.noetisLiveTabs;
   const topbar = () => PR.$("#bar");
   const isAddressFocused = () => addressFocused;
   const shouldKeepToolbarOpen = () => toolbarHover || webToolbarHover || isAddressFocused() || syncing;
+  const nowMs = () => (typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now());
+  const prefersReducedMotion = () => !!(typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+
+  function toolbarTargetHeight() {
+    try {
+      const getter = typeof getComputedStyle === "function" ? getComputedStyle : window.getComputedStyle;
+      if (typeof getter === "function") {
+        const raw = parseFloat(getter(document.documentElement)?.getPropertyValue?.("--web-toolbar-h"));
+        if (Number.isFinite(raw) && raw > 0) return raw;
+      }
+    } catch (_) { /* fallback */ }
+    return 44;
+  }
 
   function notifyWebBounds() {
     if (typeof PR.syncWebBounds === "function") PR.syncWebBounds();
@@ -39,12 +61,16 @@
     parentShell()?.reposition?.(PR.pid);
   }
 
-  function setToolbarOpen(open) {
-    const next = !!open && isWeb();
-    if (toolbarOpen === next && document.body.classList.contains("web-toolbar-open") === next) return;
-    toolbarOpen = next;
-    document.body.classList.toggle("web-toolbar-open", next);
-    notifyWebBounds();
+  function stopToolbarAnim() {
+    if (toolbarAnimFrame == null) return;
+    if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(toolbarAnimFrame);
+    toolbarAnimFrame = null;
+  }
+
+  function clearToolbarOpen() {
+    if (toolbarOpenTimer == null) return;
+    clearTimeout(toolbarOpenTimer);
+    toolbarOpenTimer = null;
   }
 
   function clearToolbarClose() {
@@ -53,21 +79,104 @@
     toolbarCloseTimer = null;
   }
 
+  function applyToolbarProgress(value, notify = true) {
+    const p = Math.max(0, Math.min(1, Number(value) || 0));
+    toolbarProgress = p;
+    const offset = Math.round(p * toolbarTargetHeight());
+    const style = document.documentElement?.style;
+    if (style && typeof style.setProperty === "function") {
+      style.setProperty("--web-toolbar-offset", offset + "px");
+      style.setProperty("--web-toolbar-progress", p.toFixed(4));
+    }
+    document.body.classList.toggle("web-toolbar-animating", p > 0 && p < 1);
+    const changed = offset !== lastRenderedOffset;
+    lastRenderedOffset = offset;
+    if (notify && changed) notifyWebBounds();
+  }
+
+  function animateToolbarTo(target) {
+    stopToolbarAnim();
+    const from = toolbarProgress;
+    const delta = Math.abs(target - from);
+    if (delta < 0.001) {
+      applyToolbarProgress(target, false);
+      return;
+    }
+    if (prefersReducedMotion() || typeof requestAnimationFrame !== "function") {
+      applyToolbarProgress(target, true);
+      return;
+    }
+    const baseMs = target > from ? TOOLBAR_OPEN_MS : TOOLBAR_CLOSE_MS;
+    const duration = Math.max(40, Math.round(baseMs * delta));
+    const start = nowMs();
+    const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
+    let syncGuard = false;
+    const step = (ts) => {
+      if (syncGuard) {
+        toolbarAnimFrame = null;
+        applyToolbarProgress(target, true);
+        return;
+      }
+      const elapsed = Math.max(0, (typeof ts === "number" ? ts : nowMs()) - start);
+      const t = Math.min(1, elapsed / duration);
+      const next = from + (target - from) * easeOutCubic(t);
+      if (t >= 1) {
+        toolbarAnimFrame = null;
+        applyToolbarProgress(target, true);
+        return;
+      }
+      applyToolbarProgress(next, true);
+      syncGuard = true;
+      toolbarAnimFrame = requestAnimationFrame(step);
+      syncGuard = false;
+    };
+    syncGuard = true;
+    toolbarAnimFrame = requestAnimationFrame(step);
+    syncGuard = false;
+  }
+
+  function setToolbarOpen(open) {
+    clearToolbarOpen();
+    const next = !!open && isWeb();
+    const target = next ? 1 : 0;
+    if (toolbarOpen === next && document.body.classList.contains("web-toolbar-open") === next && Math.abs(toolbarProgress - target) < 0.001) return;
+    toolbarOpen = next;
+    document.body.classList.toggle("web-toolbar-open", next);
+    animateToolbarTo(target);
+  }
+
+  function scheduleToolbarOpen() {
+    clearToolbarClose();
+    if (toolbarOpen || toolbarProgress > 0) {
+      setToolbarOpen(true);
+      return;
+    }
+    if (toolbarOpenTimer != null) return;
+    toolbarOpenTimer = setTimeout(() => {
+      toolbarOpenTimer = null;
+      if (toolbarHover || webToolbarHover) setToolbarOpen(true);
+    }, TOOLBAR_OPEN_DELAY);
+  }
+
   function scheduleToolbarClose() {
+    clearToolbarOpen();
     clearToolbarClose();
     toolbarCloseTimer = setTimeout(() => {
       toolbarCloseTimer = null;
       if (!shouldKeepToolbarOpen()) setToolbarOpen(false);
-    }, 250);
+    }, TOOLBAR_CLOSE_DELAY);
   }
 
   function closeToolbarNow() {
+    clearToolbarOpen();
     clearToolbarClose();
+    stopToolbarAnim();
     toolbarHover = false;
     webToolbarHover = false;
-    if (!toolbarOpen && !document.body.classList.contains("web-toolbar-open")) return;
     toolbarOpen = false;
     document.body.classList.remove("web-toolbar-open");
+    document.body.classList.remove("web-toolbar-animating");
+    applyToolbarProgress(0, false);
   }
 
   function isNative() {
@@ -472,16 +581,16 @@
     const bar = toolbar();
     if (!bar) return;
     const top = topbar();
-    const openOnHover = () => { clearToolbarClose(); setToolbarOpen(true); };
-    top?.addEventListener("mouseenter", () => { toolbarHover = true; openOnHover(); });
+    const openNow = () => { clearToolbarClose(); setToolbarOpen(true); };
+    top?.addEventListener("mouseenter", () => { toolbarHover = true; scheduleToolbarOpen(); });
     top?.addEventListener("mouseleave", () => { toolbarHover = false; scheduleToolbarClose(); });
-    bar.addEventListener("mouseenter", () => { webToolbarHover = true; openOnHover(); });
+    bar.addEventListener("mouseenter", () => { webToolbarHover = true; openNow(); });
     bar.addEventListener("mouseleave", () => { webToolbarHover = false; scheduleToolbarClose(); });
     const input = address();
     addressFocused = !!input && document.activeElement === input;
     const onFocusIn = () => {
       if (input && document.activeElement === input) addressFocused = true;
-      openOnHover();
+      openNow();
     };
     const onFocusOut = (event) => {
       if (event?.target === input) addressFocused = false;
@@ -489,7 +598,7 @@
       if (next && (top?.contains?.(next) || bar?.contains?.(next))) return;
       scheduleToolbarClose();
     };
-    const onAddressFocus = () => { addressFocused = true; openOnHover(); };
+    const onAddressFocus = () => { addressFocused = true; openNow(); };
     const onAddressBlur = () => { addressFocused = false; scheduleToolbarClose(); };
     top?.addEventListener("focusin", onFocusIn);
     top?.addEventListener("focusout", onFocusOut);

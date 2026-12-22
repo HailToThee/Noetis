@@ -42,7 +42,9 @@
     const bar = PR.$("#bar");
     const toolbar = PR.$("#webToolbar");
     const barBottom = bar ? bar.getBoundingClientRect().bottom : 0;
-    const toolbarVisible = !!(toolbar && !toolbar.hidden && body.classList.contains("web-toolbar-open"));
+    const toolbarVisible = !!(toolbar && !toolbar.hidden && (
+      body.classList.contains("web-toolbar-open") || body.classList.contains("web-toolbar-animating")
+    ));
     const toolbarBottom = toolbarVisible && typeof toolbar.getBoundingClientRect === "function"
       ? toolbar.getBoundingClientRect().bottom : 0;
     const top = Math.max(0, barBottom, toolbarBottom);

@@ -423,12 +423,21 @@ test("syncInlineWeb activates native web view from view-web even without legacy 
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-test("web toolbar is collapsed by default and expands on hover/focus with a 250ms close debounce", async () => {
+test("web toolbar is collapsed by default and expands progressively on hover/focus with debounce", async () => {
   const h = loadWebShell();
   h.PR.webShell.show();
   assert.equal(h.body.classList.contains("web-toolbar-open"), false);
   assert.equal(h.toolbar.hidden, false);
+  // Brief pass over topbar (< 90ms) should not snap the toolbar open
   h.topbar.dispatch("mouseenter");
+  assert.equal(h.body.classList.contains("web-toolbar-open"), false);
+  h.topbar.dispatch("mouseleave");
+  await sleep(120);
+  assert.equal(h.body.classList.contains("web-toolbar-open"), false);
+
+  // Sustained hover over topbar opens the toolbar
+  h.topbar.dispatch("mouseenter");
+  await sleep(120);
   assert.equal(h.body.classList.contains("web-toolbar-open"), true);
   assert.ok(h.calls.syncBounds > 0);
   assert.deepEqual(h.calls.repositions, [h.PR.pid]);
