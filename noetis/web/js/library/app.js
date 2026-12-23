@@ -9,6 +9,22 @@
 
 
   PR.$("#importBtn").innerHTML = PR.icon("plus", "sm") + "<span>" + PR.t("导入论文") + "</span>";
+  const browserBtn = PR.$("#browserBtn");
+  if (browserBtn) {
+    browserBtn.title = PR.t("内置浏览器");
+    browserBtn.setAttribute("aria-label", browserBtn.title);
+    browserBtn.onclick = async () => {
+      browserBtn.disabled = true;
+      try {
+        const data = await PR.api("/api/browser", { method: "POST", body: {} });
+        if (data?.id) L.openReader(data.id);
+      } catch (e) {
+        PR.toast(PR.t("无法打开内置浏览器") + (e?.message ? "：" + e.message : ""));  // i18n-ok punctuation
+      } finally {
+        browserBtn.disabled = false;
+      }
+    };
+  }
   PR.$("#settingsBtn").innerHTML = PR.icon("gear");
   PR.$(".search .si").outerHTML = PR.icon("search");
   PR.$("#sort").value = L.sort;

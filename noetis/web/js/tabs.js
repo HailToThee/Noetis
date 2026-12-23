@@ -24,7 +24,6 @@
   const SUN_PATH = "M10 13.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM10 2v1.6M10 16.4V18M2 10h1.6M16.4 10H18M4.3 4.3l1.2 1.2M14.5 14.5l1.2 1.2M15.7 4.3l-1.2 1.2M5.5 14.5l-1.2 1.2";
   const WARM_PATH = "M4 4.5A2.5 2.5 0 0 1 6.5 3H10v13.5H6.5A2.5 2.5 0 0 0 4 18V4.5zM16 4.5A2.5 2.5 0 0 0 13.5 3H10v13.5h3.5A2.5 2.5 0 0 1 16 18V4.5z";
   const MOON_PATH = "M16.5 12.3A7 7 0 0 1 7.7 3.5a7 7 0 1 0 8.8 8.8z";
-  const shellBrowserBtn = document.querySelector("#shellBrowserBtn");
   const shellThemeBtn = document.querySelector("#shellThemeBtn");
   const shellLangBtn = document.querySelector("#shellLangBtn");
   const shellHelpBtn = document.querySelector("#shellHelpBtn");
@@ -233,23 +232,6 @@
   document.addEventListener("keydown", keyboard, true);
   document.querySelector("#newTab").onclick = () => select("library");
   if (shellBrand) shellBrand.onclick = () => select("library");
-  if (shellBrowserBtn) {
-    shellBrowserBtn.title = t("内置浏览器");
-    shellBrowserBtn.setAttribute("aria-label", shellBrowserBtn.title);
-    shellBrowserBtn.onclick = async () => {
-      const pr = tabs.get("library")?.frame.contentWindow?.PR || tabs.get(active)?.frame.contentWindow?.PR;
-      if (!pr?.api) return;
-      shellBrowserBtn.disabled = true;
-      try {
-        const data = await pr.api("/api/browser", { method: "POST", body: {} });
-        if (data?.url) await open(data.url);
-      } catch (e) {
-        notify(t("无法打开内置浏览器") + (e?.message ? "：" + e.message : ""));  // i18n-ok punctuation
-      } finally {
-        shellBrowserBtn.disabled = false;
-      }
-    };
-  }
   if (shellThemeBtn) {
     paintShellTheme();
     shellThemeBtn.onclick = () => {
