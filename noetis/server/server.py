@@ -21,7 +21,7 @@ from ..engines import detect, engines, usage
 from ..translate import langs, providers
 import time
 from ..library import citations, trash
-from . import citation_import, settings_api, library_api, jobs_api, paper_api, wsock
+from . import citation_import, settings_api, library_api, jobs_api, paper_api, research_api, wsock
 from .babeldoc_api import BabelDocJobs
 from ..app.log import log, tail
 from ..bulk import api as bulk_api
@@ -201,6 +201,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._redirect("/")
         if path == "/web/tabs.html":
             return self._page(WEB / "tabs.html")
+        if path == "/research":
+            return self._page(WEB / "research.html")
         if path.startswith("/read/"):
             return self._page(WEB / "reader.html")
         if path == "/open":  # 外部工具打开指定论文/段落；桌面版的 noetis://open 也转到这里
@@ -243,6 +245,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/fonts":
             from ..app import fonts
             return self._json(200, {"fonts": fonts.list_families(fresh=parse_qs(url.query).get("fresh") == ["1"])})
+        if path.startswith("/api/research/") and research_api.handle_get(self, path, url.query):
+            return
         if path == "/api/agent/status":
             return self._json(200, {
                 "browser_available": browser_bridge.is_available(),
@@ -402,6 +406,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._import_result(ws, fresh, q.get("translate", "1") == "1", q.get("scope"),
                                        read=q.get("read") == "1", model=q.get("model", ""), target=q.get("target", ""),
                                        translation_extra=q.get("translation_extra", ""), category=q.get("category", "") if q.get("babeldoc") != "1" else "")
+        if path.startswith("/api/research/"):
+            body = json.loads(self._body() or b"{}")
+            if research_api.handle_post(self, path, body):
+                return
+            return self._json(404, {"error": "not found"})
         if path == "/mcp":
             raw = self._body()
             try:

@@ -80,7 +80,7 @@ test("sidebar shows new-subfolder action only on top-level folders and detail pa
   p.PR.lib.useProjects([{ id: "proj1", category: "水温观测", path: "C:\\review\\水温观测", auto_translate: true, papers: ["p1"], subcategories: [] }]);
   p.PR.renderSide();
   const sideHtml = p.node("#side").innerHTML;
-  assert.match(sideHtml, /^<h3>分类[\s\S]*data-view="all"[\s\S]*data-view="reading"[\s\S]*data-cat="水温观测"/, "内置分类与自建分类统一在同一个「分类」组下");
+  assert.match(sideHtml, /data-research[\s\S]*<h3>分类[\s\S]*data-view="all"[\s\S]*data-view="reading"[\s\S]*data-cat="水温观测"/, "内置分类与自建分类统一在同一个「分类」组下");
   const readingRow = (sideHtml.match(/<div[^>]*data-view="reading"[^>]*>[\s\S]*?<\/div>/) || [""])[0];
   assert.ok(readingRow && !/data-more/.test(readingRow), "内置分类行悬停不显示 ⋯");
   assert.match(readingRow, /class="tw"/, "内置分类与自建分类共享折叠槽保证图标列对齐");

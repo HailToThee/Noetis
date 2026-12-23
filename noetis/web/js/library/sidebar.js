@@ -72,7 +72,10 @@
       const view = L.VIEWS.find((x) => x[0] === v);
       return view ? viewRow(view, true) : "";
     }).join("");
-    let h = pinned ? "<h3>" + PR.t("置顶") + '</h3><div class="sgroup">' + pinned + "</div>" : "";
+    let h = '<div class="sgroup side-research"><a class="srow research-entry" href="/research" data-research title="AutoResearch">' +
+      '<svg class="i sm" viewBox="0 0 20 20" aria-hidden="true"><rect x="5" y="5" width="10" height="10" rx="2"/><rect x="8" y="8" width="4" height="4" rx=".5"/><path d="M8 2v3M12 2v3M8 15v3M12 15v3M2 8h3M2 12h3M15 8h3M15 12h3"/></svg>' +
+      '<span class="t">AutoResearch</span></a></div>';
+    h += pinned ? "<h3>" + PR.t("置顶") + '</h3><div class="sgroup">' + pinned + "</div>" : "";
     h += "<h3>" + PR.t("分类") + '<button class="h-add" data-add title="' + PR.t("新建分类") + '">' + PR.icon("plus", "sm") + '</button></h3><div class="sgroup" data-drop-zone>' +
       BUILTIN.filter(([k]) => k === "all" || (!L.side.hidden.includes(k) && !isPinned("v:" + k))).map((v) => viewRow(v)).join("") +
       AUTO.filter(([k, , , fn]) => count(fn) && !L.side.hidden.includes(k)).map((v) => viewRow(v)).join("") +

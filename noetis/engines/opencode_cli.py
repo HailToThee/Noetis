@@ -175,17 +175,23 @@ def _mcp_allow_tools(mcp: dict | None) -> list[str]:
     return ["noetis-research*", "mcp__noetis-research__*", *ALL_TOOL_NAMES]
 
 
-def agent_config(mcp: dict | None = None) -> dict:
-    allow = ("read", "glob", "grep", "list", "websearch", "webfetch", *_mcp_allow_tools(mcp))
-    deny = ("*", "shell", "bash", "edit", "write", "patch", "task", "subagent", "question")
+def agent_config(mcp: dict | None = None, *, research_write: bool = False) -> dict:
+    base_allow = ("read", "glob", "grep", "list", "websearch", "webfetch", *_mcp_allow_tools(mcp))
+    if research_write:
+        allow = (*base_allow, "edit", "write", "patch", "bash", "shell")
+        deny = ("*", "task", "subagent", "question")
+    else:
+        allow = base_allow
+        deny = ("*", "shell", "bash", "edit", "write", "patch", "task", "subagent", "question")
     cfg: dict = {"agents": {
         "noetis-translate": {
             "description": "Noetis translation: no tools",
             "mode": "primary",
-            "permissions": [{"action": action, "resource": "*", "effect": "deny"} for action in deny],
+            "permissions": [{"action": action, "resource": "*", "effect": "deny"}
+                            for action in ("*", "shell", "bash", "edit", "write", "patch", "task", "subagent", "question")],
         },
         "noetis-chat": {
-            "description": "Noetis chat: read-only research" + (" + AutoResearch MCP" if mcp else ""),
+            "description": "Noetis AutoResearch: project worktree" if research_write else ("Noetis chat: read-only research" + (" + AutoResearch MCP" if mcp else "")),
             "mode": "primary",
             "permissions": ([{"action": action, "resource": "*", "effect": "deny"} for action in deny]
                             + [{"action": action, "resource": "*", "effect": "allow"} for action in allow]),
@@ -204,11 +210,11 @@ def agent_config(mcp: dict | None = None) -> dict:
     return cfg
 
 
-def write_agent_config(work: Path, mcp: dict | None = None) -> None:
+def write_agent_config(work: Path, mcp: dict | None = None, *, research_write: bool = False) -> None:
     """Project-level agents keep shell/write tools hidden even when the user's
     global OpenCode config allows them."""
     target = work / "opencode.json"
-    content = json.dumps(agent_config(mcp), ensure_ascii=False)
+    content = json.dumps(agent_config(mcp, research_write=research_write), ensure_ascii=False)
     try:
         if target.is_file() and target.read_text(encoding="utf-8") == content:
             return
@@ -222,7 +228,7 @@ def _sync_chat_files(source: Path, work: Path) -> None:
     sync_chat_workspace(source, work)
 
 
-def environment(chat=False, mcp: dict | None = None):
+def environment(chat=False, mcp: dict | None = None, *, research_write: bool = False):
     env = _with_loopback_no_proxy(dict(netcheck.proxy_env() or os.environ))
     permissions = opencode_permissions(chat)
     if chat:
@@ -230,18 +236,23 @@ def environment(chat=False, mcp: dict | None = None):
     if chat and mcp:
         for tool in _mcp_allow_tools(mcp):
             permissions[tool] = "allow"
+    if chat and research_write:
+        for tool in ("edit", "write", "patch", "bash", "shell"):
+            permissions[tool] = "allow"
     env.update(OPENCODE_DISABLE_AUTOUPDATE="true", OPENCODE_DISABLE_CLAUDE_CODE="true",
                OPENCODE_DISABLE_DEFAULT_PLUGINS="true",
                OPENCODE_PERMISSION=json.dumps(permissions))
+    deny = ("task", "subagent", "question") if (chat and research_write) else ("shell", "bash", "edit", "write", "patch", "task", "subagent", "question")
     rules = [{"action": "*", "resource": "*", "effect": "deny"}]
-    rules += [{"action": action, "resource": "*", "effect": "deny"}
-              for action in ("shell", "bash", "edit", "write", "patch", "task", "subagent", "question")]
+    rules += [{"action": action, "resource": "*", "effect": "deny"} for action in deny]
     if chat:
         allow = ("read", "glob", "grep", "list", "websearch", "webfetch", *_mcp_allow_tools(mcp))
+        if research_write:
+            allow = (*allow, "edit", "write", "patch", "bash", "shell")
         rules += [{"action": action, "resource": "*", "effect": "allow"} for action in allow]
     env["OPENCODE_CONFIG_CONTENT"] = json.dumps({
         "autoupdate": False, "share": "disabled", "permission": permissions, "permissions": rules,
-        **agent_config(mcp if chat else None),
+        **agent_config(mcp if chat else None, research_write=bool(chat and research_write)),
     })
     return env
 
@@ -332,10 +343,11 @@ def stream(c, prompt, cwd, images, cancel=None, meter=None):
 
         def attempt(active_prompt: str):
             mcp = c.get("_mcp") if c.get("_chat") else None
-            env = environment(bool(c.get("_chat")), mcp=mcp)
-            if c.get("_chat"):
+            research_write = bool(c.get("_research_write"))
+            env = environment(bool(c.get("_chat")), mcp=mcp, research_write=research_write)
+            if c.get("_chat") and not research_write:
                 sync_chat_workspace(source, work_path)
-            write_agent_config(work_path, mcp=mcp)
+            write_agent_config(work_path, mcp=mcp, research_write=research_write)
             env["PWD"] = str(work_path.resolve())
             proc = subprocess.Popen(build_args(exe, c, images), cwd=work_path, env=env,
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

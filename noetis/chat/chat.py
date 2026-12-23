@@ -802,7 +802,7 @@ def stream(ecfg: dict, text: str, cwd: Path, cancel: threading.Event, on_model=N
             else:
                 yield engines.run(ecfg, text, cwd, images, cancel, meter)
             return
-        if e in engines.CLI_ENGINES:
+        if e in engines.CLI_ENGINES and not ecfg.get("_research_write"):
             research_prompt = chat_tools.CODEX_RESEARCH_PROMPT if e == "codex" else chat_tools.RESEARCH_PROMPT
             text += research_prompt
             append_fresh(research_prompt)
@@ -891,9 +891,12 @@ def _stream_claude(c: dict, text: str, cwd: Path, cancel, on_model=None, meter=N
         mcp_file.write_text(json.dumps(mcp_payload, ensure_ascii=False), encoding="utf-8")
 
     def build_args(*, stateless: bool = False, session_id: str = "", is_fresh: bool = False) -> list[str]:
-        allowed = chat_tools.READ_TOOLS + (",mcp__noetis-research__*" if mcp_file else "")
+        research_write = bool(c.get("_research_write"))
+        base_tools = (chat_tools.READ_TOOLS + ",Edit,Write,Bash") if research_write else chat_tools.READ_TOOLS
+        denied = "Agent,Task" if research_write else chat_tools.DENIED_TOOLS
+        allowed = base_tools + (",mcp__noetis-research__*" if mcp_file else "")
         args = [exe, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-                "--allowedTools", allowed, "--disallowedTools", chat_tools.DENIED_TOOLS,
+                "--allowedTools", allowed, "--disallowedTools", denied,
                 "--strict-mcp-config", "--disable-slash-commands"]
         if mcp_file:
             args += ["--mcp-config", str(mcp_file)]
@@ -914,7 +917,9 @@ def _stream_claude(c: dict, text: str, cwd: Path, cancel, on_model=None, meter=N
         nonlocal_emitted[0] = False
         on_session = remember_session if remember else None
         try:
-            source_args = args + ["--tools", chat_tools.READ_TOOLS] if with_tools else args
+            research_write = bool(c.get("_research_write"))
+            base_tools = (chat_tools.READ_TOOLS + ",Edit,Write,Bash") if research_write else chat_tools.READ_TOOLS
+            source_args = args + ["--tools", base_tools] if with_tools else args
             for piece in _stream_once(source_args, active_text, work_cwd, cancel, on_model, meter, on_session):
                 if piece:
                     nonlocal_emitted[0] = True

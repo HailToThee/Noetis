@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AutoResearch · Noetis</title>
+<script src="/web/js/common/desktop-bridge.js"></script>
+<link rel="icon" href="/web/favicon.svg">
+<link rel="stylesheet" href="/web/css/base.css">
+<link rel="stylesheet" href="/web/css/research.css">
+<script>try{var p=JSON.parse(localStorage.getItem("noetis-prefs")||"{}");document.documentElement.dataset.theme=p.theme==="warm"?"warm":(p.theme==="dark"||(p.theme!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches))?"dark":"light"}catch(e){}</script>
+</head>
+<body>
+<script>try{if(window.parent!==window&&/\/tabs\.html$/.test(window.parent.location.pathname))document.body.classList.add("in-tabs-shell")}catch(e){}</script>
+<header class="ar-topbar">
+  <a class="btn sm ar-back" href="/" title="回文献库">←</a>
+  <div class="ar-brand">
+    <svg class="i sm" viewBox="0 0 20 20" aria-hidden="true"><rect x="5" y="5" width="10" height="10" rx="2"/><rect x="8" y="8" width="4" height="4" rx=".5"/><path d="M8 2v3M12 2v3M8 15v3M12 15v3M2 8h3M2 12h3M15 8h3M15 12h3"/></svg>
+    <span>AutoResearch</span>
+  </div>
+  <span class="ar-proj-meta" id="arProjectMeta"></span>
+  <span class="grow"></span>
+  <button class="btn sm" id="arEditProjectBtn" type="button" hidden>项目配置</button>
+  <button class="btn sm accent" id="arNewProjectBtn" type="button">+ 新建研究项目</button>
+</header>
+
+<div class="ar-shell">
+  <aside class="ar-left">
+    <section class="ar-sec">
+      <div class="ar-sec-head">
+        <h3>研究项目</h3>
+      </div>
+      <div class="ar-list" id="arProjectList"></div>
+    </section>
+
+    <section class="ar-sec">
+      <div class="ar-sec-head">
+        <h3>调研对话</h3>
+        <button class="btn sm" id="arNewThreadBtn" type="button" title="新对话">+</button>
+      </div>
+      <div class="ar-list" id="arThreadList"></div>
+    </section>
+
+    <section class="ar-sec ar-sec-grow">
+      <div class="ar-sec-head">
+        <h3>实验树</h3>
+        <button class="btn sm" id="arNewRunBtn" type="button" title="新建实验 Worktree">+</button>
+      </div>
+      <div class="ar-tree" id="arTree"></div>
+    </section>
+  </aside>
+
+  <main class="ar-center">
+    <div class="ar-playbooks" id="arPlaybooks"></div>
+    <div class="ar-messages" id="arMessages"></div>
+    <div class="ar-composer">
+      <div class="ar-composer-top" id="arActivePlaybook" hidden></div>
+      <textarea id="arInput" rows="2" placeholder="输入科研目标、文献调研问题、论文复现或消融实验指令…"></textarea>
+      <div class="ar-composer-bar">
+        <select id="arModel" class="input ar-model" aria-label="模型"></select>
+        <span class="ar-status-pill" id="arBrowserPill"></span>
+        <span class="grow"></span>
+        <button class="btn sm accent" id="arSendBtn" type="button">发送</button>
+        <button class="btn sm" id="arStopBtn" type="button" hidden>停止</button>
+      </div>
+    </div>
+  </main>
+
+  <aside class="ar-right" id="arInspector">
+    <div class="ar-empty-inspector" id="arInspectorEmpty">在左侧实验树中选择一个实验节点，或让 AutoResearch Agent 自动创建隔离 Git Worktree 运行实验。</div>
+    <div class="ar-inspector-body" id="arInspectorBody" hidden>
+      <div class="ar-run-head">
+        <div class="ar-run-title-row">
+          <strong id="arRunName"></strong>
+          <span class="ar-badge" id="arRunStatus"></span>
+        </div>
+        <div class="ar-run-sub" id="arRunSub"></div>
+      </div>
+      <form class="ar-run-cmd" id="arRunCmdForm">
+        <input class="input" id="arRunCmdInput" type="text" placeholder="在 Worktree 中运行命令，例如 python eval.py">
+        <select class="input ar-target-sel" id="arRunTarget" aria-label="执行位置">
+          <option value="local">Local</option>
+          <option value="ssh">SSH</option>
+        </select>
+        <button class="btn sm accent" id="arRunStartBtn" type="submit">运行</button>
+        <button class="btn sm danger" id="arRunStopBtn" type="button" hidden>停止</button>
+      </form>
+      <div class="ar-tabs" role="tablist">
+        <button type="button" class="ar-tab on" data-ar-tab="overview">指标</button>
+        <button type="button" class="ar-tab" data-ar-tab="logs">日志</button>
+        <button type="button" class="ar-tab" data-ar-tab="diff">Diff</button>
+        <button type="button" class="ar-tab" data-ar-tab="artifacts">产物</button>
+      </div>
+      <div class="ar-tab-pane" id="arPaneOverview"></div>
+      <pre class="ar-tab-pane ar-code" id="arPaneLogs" hidden></pre>
+      <pre class="ar-tab-pane ar-code" id="arPaneDiff" hidden></pre>
+      <div class="ar-tab-pane" id="arPaneArtifacts" hidden></div>
+    </div>
+  </aside>
+</div>
+
+<dialog class="ar-dialog" id="arProjectDialog">
+  <form id="arProjectForm">
+    <header>
+      <h2 id="arProjectDialogTitle">新建研究项目</h2>
+      <button type="button" class="btn sm" data-close>关闭</button>
+    </header>
+    <label>项目名称<input class="input" id="arProjName" required placeholder="例如：TTT Long-Horizon Manipulation"></label>
+    <label>研究目标（选填）<textarea class="input" id="arProjDesc" rows="2" placeholder="核心假设、基准任务或关注指标"></textarea></label>
+    <label>本地 Git 仓库路径（选填，用于隔离 Worktree 与代码实验）<input class="input" id="arProjRepo" placeholder="/home/xjc/Projects/my-exp-repo"></label>
+    <div class="ar-row-2">
+      <label>SSH 远程主机（选填）<input class="input" id="arProjSsh" placeholder="xjc@frp-dad.com"></label>
+      <label>远程工作目录（选填）<input class="input" id="arProjSshDir" placeholder="/data/xjc/exp"></label>
+    </div>
+    <footer>
+      <button type="button" class="btn sm danger" id="arDeleteProjectBtn" hidden>删除项目</button>
+      <span class="grow"></span>
+      <button type="button" class="btn sm" data-close>取消</button>
+      <button type="submit" class="btn sm accent">保存</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog class="ar-dialog" id="arRunDialog">
+  <form id="arRunForm">
+    <header>
+      <h2>新建实验 Worktree</h2>
+      <button type="button" class="btn sm" data-close>关闭</button>
+    </header>
+    <label>实验名称<input class="input" id="arNewRunName" required placeholder="例如：baseline / ablation-no-cascade"></label>
+    <label>实验假设（选填）<textarea class="input" id="arNewRunHyp" rows="2" placeholder="预期验证的改动与指标变化"></textarea></label>
+    <label>父实验节点（选填，从该分支切出）<select class="input" id="arNewRunParent"></select></label>
+    <footer>
+      <span class="grow"></span>
+      <button type="button" class="btn sm" data-close>取消</button>
+      <button type="submit" class="btn sm accent">创建</button>
+    </footer>
+  </form>
+</dialog>
+
+<div id="arToast" class="ar-toast" role="status" hidden></div>
+
+<script src="/web/js/common/i18n.js"></script>
+<script src="/web/js/common/util.js"></script>
+<script src="/web/js/common/reader-typography.js"></script>
+<script src="/web/js/research.js"></script>
+</body>
+</html>

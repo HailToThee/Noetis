@@ -145,6 +145,11 @@
         return open(target.href, options);
       } catch (error) { notify(error.message); return; }
     }
+    if (url.pathname === "/research") {
+      if (!tabs.has("research")) create("research", url.href, "AutoResearch");
+      select("research");
+      return;
+    }
     const match = url.pathname.match(/^\/read\/([a-zA-Z0-9_-]+)$/);
     if (url.origin !== location.origin || !match) return;
     const id = match[1];
@@ -181,7 +186,7 @@
       const url = new URL(link.href);
       if (url.origin !== location.origin) return;
       if (url.hash && url.pathname === win.location.pathname && url.search === win.location.search) return;
-      if (url.pathname.startsWith("/read/")) {
+      if (url.pathname.startsWith("/read/") || url.pathname === "/research") {
         e.preventDefault(); e.stopImmediatePropagation(); open(url.href);
       } else if (url.pathname === "/" || url.pathname === "/index.html") {
         e.preventDefault(); e.stopImmediatePropagation(); select("library");
@@ -350,7 +355,8 @@
   window.noetisDesktop?.onBeforeQuit(() => window.noetisTabs.saveAll());
   create("library", "/", t("文献库")); select("library");
   for (const id of new Set(saved.getAll("paper"))) {
-    if (/^[a-zA-Z0-9_-]+$/.test(id) && id !== "library") create(id, "/read/" + id, t("正在打开…"));
+    if (id === "research") create("research", "/research", "AutoResearch");
+    else if (/^[a-zA-Z0-9_-]+$/.test(id) && id !== "library") create(id, "/read/" + id, t("正在打开…"));
   }
   if (tabs.has(saved.get("active"))) select(saved.get("active"));
   restoring = false;

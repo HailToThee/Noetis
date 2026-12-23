@@ -300,6 +300,10 @@ body.resizing { cursor: col-resize; user-select: none; }
 .side.dragging .sgroup[data-drop-zone] { background: color-mix(in srgb, var(--accent-soft) 60%, transparent); border-radius: 10px; }
 .side.dragging .srow[data-add] { color: var(--accent); }
 .row[draggable="true"] { cursor: grab; }
+/* AutoResearch 入口 */
+.side-research { margin-bottom: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--rule); }
+.side-research .research-entry { font-weight: 500; color: var(--ink); }
+.side-research .research-entry svg { color: var(--ink); }
 /* 回收站 */
 .side-trash { margin-top: 18px; padding-top: 8px; border-top: 1px solid var(--rule); }
 .trash-list { max-height: 60vh; overflow-y: auto; margin: 4px -4px 0; }

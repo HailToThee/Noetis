@@ -44,6 +44,7 @@ class ActiveRun:
     run_id: str
     emit: Callable[[dict], None]
     default_paper_id: str = ""
+    research_project_id: str = ""
     max_steps: int = MAX_STEPS_DEFAULT
     steps: int = 0
     imports: int = 0
@@ -55,10 +56,14 @@ _runs: dict[str, ActiveRun] = {}
 _passage_index = PassageIndex()
 
 
-def start_run(emit: Callable[[dict], None], *, default_paper_id: str = "", max_steps: int = MAX_STEPS_DEFAULT) -> str:
+def start_run(emit: Callable[[dict], None], *, default_paper_id: str = "",
+              research_project_id: str = "", max_steps: int = MAX_STEPS_DEFAULT) -> str:
     run_id = secrets.token_hex(12)
     with _runs_lock:
-        _runs[run_id] = ActiveRun(run_id=run_id, emit=emit, default_paper_id=default_paper_id, max_steps=max_steps)
+        _runs[run_id] = ActiveRun(
+            run_id=run_id, emit=emit, default_paper_id=default_paper_id,
+            research_project_id=research_project_id, max_steps=max_steps,
+        )
     return run_id
 
 
@@ -210,15 +215,30 @@ LIBRARY_TOOLS: list[dict[str, Any]] = [
     },
 ]
 
-ALL_TOOL_NAMES = tuple(t["name"] for t in (*LIBRARY_TOOLS, *BROWSER_TOOLS))
+from ..research import tools as research_tools
+
+ALL_TOOL_NAMES = tuple(t["name"] for t in (*LIBRARY_TOOLS, *BROWSER_TOOLS, *research_tools.RESEARCH_TOOLS))
 
 
-def tool_specs(*, include_browser: bool | None = None) -> list[dict[str, Any]]:
+def tool_specs(*, include_browser: bool | None = None, include_research: bool | None = None,
+               run_id: str | None = None) -> list[dict[str, Any]]:
     want_browser = browser_bridge.is_available() if include_browser is None else bool(include_browser)
-    return list(LIBRARY_TOOLS) + (list(BROWSER_TOOLS) if want_browser else [])
+    run = _get_run(run_id)
+    want_research = bool(run and run.research_project_id) if include_research is None else bool(include_research)
+    specs = list(LIBRARY_TOOLS)
+    # Academic search (arXiv / Semantic Scholar / OpenAlex) is read-only and useful everywhere in AutoResearch mode.
+    academic_spec = research_tools.RESEARCH_TOOLS[0]
+    if want_research:
+        specs.extend(research_tools.RESEARCH_TOOLS)
+    else:
+        specs.append(academic_spec)
+    if want_browser:
+        specs.extend(BROWSER_TOOLS)
+    return specs
 
 
-def openai_tool_specs(*, include_browser: bool | None = None) -> list[dict[str, Any]]:
+def openai_tool_specs(*, include_browser: bool | None = None, include_research: bool | None = None,
+                      run_id: str | None = None) -> list[dict[str, Any]]:
     return [
         {
             "type": "function",
@@ -228,7 +248,7 @@ def openai_tool_specs(*, include_browser: bool | None = None) -> list[dict[str, 
                 "parameters": spec["inputSchema"],
             },
         }
-        for spec in tool_specs(include_browser=include_browser)
+        for spec in tool_specs(include_browser=include_browser, include_research=include_research, run_id=run_id)
     ]
 
 
@@ -456,6 +476,8 @@ def _step_detail(name: str, args: dict) -> str:
         return str(args.get("ref") or "")[:120]
     if name == "research_save_note":
         return str(args.get("paper_id") or "current")
+    if name in research_tools.RESEARCH_TOOL_NAMES:
+        return research_tools.step_detail(name, args)
     return ""
 
 
@@ -507,6 +529,9 @@ def execute(lib, name: str, arguments: dict | None = None, *, run_id: str | None
             data = _run_library_import(lib, args, run)
         elif name == "research_save_note":
             data = _run_save_note(lib, args, default_pid)
+        elif name in research_tools.RESEARCH_TOOL_NAMES:
+            proj_id = run.research_project_id if run else ""
+            data = research_tools.execute(proj_id, name, args)
         else:
             raise ValueError(f"Unknown tool: {name}")
 

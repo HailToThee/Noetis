@@ -348,7 +348,8 @@ def _codex_once(exe: str, c: dict, prompt: str, cwd: Path, images: list[Path], c
         # 按官方用法 codex exec resume [OPTIONS] [SESSION_ID] [PROMPT]，选项必须在 SESSION_ID 前。
         args = [exe, "exec", "resume", "--skip-git-repo-check", "--json", "-o", last]
     else:
-        args = [exe, "exec", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never", "--json", "-o", last]
+        sandbox_mode = "workspace-write" if c.get("_research_write") else "read-only"
+        args = [exe, "exec", "--skip-git-repo-check", "--sandbox", sandbox_mode, "--color", "never", "--json", "-o", last]
         if not chat_session:
             args += ["--ephemeral"]
     if c.get("model"):

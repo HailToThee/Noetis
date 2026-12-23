@@ -42,7 +42,7 @@ def handle_message(lib, payload: Any, *, run_id: str | None = None) -> dict[str,
         return _ok(req_id, {})
 
     if method == "tools/list":
-        return _ok(req_id, {"tools": tools.tool_specs()})
+        return _ok(req_id, {"tools": tools.tool_specs(run_id=run_id)})
 
     if method == "tools/call":
         name = str(params.get("name") or "").strip()
