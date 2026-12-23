@@ -157,29 +157,58 @@ def build_args(exe, c, images):
     return args
 
 
-def agent_config() -> dict:
-    allow = ("read", "glob", "grep", "list", "websearch", "webfetch")
+def _with_loopback_no_proxy(env: dict[str, str]) -> dict[str, str]:
+    out = dict(env)
+    for key in ("NO_PROXY", "no_proxy"):
+        cur = [item.strip() for item in str(out.get(key) or "").split(",") if item.strip()]
+        for host in ("127.0.0.1", "localhost"):
+            if host not in cur:
+                cur.append(host)
+        out[key] = ",".join(cur)
+    return out
+
+
+def _mcp_allow_tools(mcp: dict | None) -> list[str]:
+    if not mcp:
+        return []
+    from ..agent.tools import ALL_TOOL_NAMES
+    return ["noetis-research*", "mcp__noetis-research__*", *ALL_TOOL_NAMES]
+
+
+def agent_config(mcp: dict | None = None) -> dict:
+    allow = ("read", "glob", "grep", "list", "websearch", "webfetch", *_mcp_allow_tools(mcp))
     deny = ("*", "shell", "bash", "edit", "write", "patch", "task", "subagent", "question")
-    return {"agents": {
+    cfg: dict = {"agents": {
         "noetis-translate": {
             "description": "Noetis translation: no tools",
             "mode": "primary",
             "permissions": [{"action": action, "resource": "*", "effect": "deny"} for action in deny],
         },
         "noetis-chat": {
-            "description": "Noetis chat: read-only research",
+            "description": "Noetis chat: read-only research" + (" + AutoResearch MCP" if mcp else ""),
             "mode": "primary",
             "permissions": ([{"action": action, "resource": "*", "effect": "deny"} for action in deny]
                             + [{"action": action, "resource": "*", "effect": "allow"} for action in allow]),
         },
     }}
+    if mcp and mcp.get("url"):
+        cfg["mcp"] = {
+            "servers": {
+                "noetis-research": {
+                    "type": "remote",
+                    "url": str(mcp["url"]),
+                    "headers": {str(k): str(v) for k, v in (mcp.get("headers") or {}).items()},
+                }
+            }
+        }
+    return cfg
 
 
-def write_agent_config(work: Path) -> None:
+def write_agent_config(work: Path, mcp: dict | None = None) -> None:
     """Project-level agents keep shell/write tools hidden even when the user's
     global OpenCode config allows them."""
     target = work / "opencode.json"
-    content = json.dumps(agent_config(), ensure_ascii=False)
+    content = json.dumps(agent_config(mcp), ensure_ascii=False)
     try:
         if target.is_file() and target.read_text(encoding="utf-8") == content:
             return
@@ -193,11 +222,14 @@ def _sync_chat_files(source: Path, work: Path) -> None:
     sync_chat_workspace(source, work)
 
 
-def environment(chat=False):
-    env = dict(netcheck.proxy_env() or os.environ)
+def environment(chat=False, mcp: dict | None = None):
+    env = _with_loopback_no_proxy(dict(netcheck.proxy_env() or os.environ))
     permissions = opencode_permissions(chat)
     if chat:
         env["OPENCODE_ENABLE_EXA"] = "true"
+    if chat and mcp:
+        for tool in _mcp_allow_tools(mcp):
+            permissions[tool] = "allow"
     env.update(OPENCODE_DISABLE_AUTOUPDATE="true", OPENCODE_DISABLE_CLAUDE_CODE="true",
                OPENCODE_DISABLE_DEFAULT_PLUGINS="true",
                OPENCODE_PERMISSION=json.dumps(permissions))
@@ -205,11 +237,11 @@ def environment(chat=False):
     rules += [{"action": action, "resource": "*", "effect": "deny"}
               for action in ("shell", "bash", "edit", "write", "patch", "task", "subagent", "question")]
     if chat:
-        rules += [{"action": action, "resource": "*", "effect": "allow"}
-                  for action in ("read", "glob", "grep", "list", "websearch", "webfetch")]
+        allow = ("read", "glob", "grep", "list", "websearch", "webfetch", *_mcp_allow_tools(mcp))
+        rules += [{"action": action, "resource": "*", "effect": "allow"} for action in allow]
     env["OPENCODE_CONFIG_CONTENT"] = json.dumps({
         "autoupdate": False, "share": "disabled", "permission": permissions, "permissions": rules,
-        **agent_config(),
+        **agent_config(mcp if chat else None),
     })
     return env
 
@@ -299,10 +331,11 @@ def stream(c, prompt, cwd, images, cancel=None, meter=None):
         work_path = Path(work)
 
         def attempt(active_prompt: str):
-            env = environment(bool(c.get("_chat")))
+            mcp = c.get("_mcp") if c.get("_chat") else None
+            env = environment(bool(c.get("_chat")), mcp=mcp)
             if c.get("_chat"):
                 sync_chat_workspace(source, work_path)
-            write_agent_config(work_path)
+            write_agent_config(work_path, mcp=mcp)
             env["PWD"] = str(work_path.resolve())
             proc = subprocess.Popen(build_args(exe, c, images), cwd=work_path, env=env,
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

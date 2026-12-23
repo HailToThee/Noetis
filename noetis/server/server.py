@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from .. import __version__
+from ..agent import browser_bridge, mcp_server, tools as agent_tools
 from ..chat import answer_styles, chat, chat_models, chat_store, notehelp
 from ..pdf import figures, pdfwork
 from ..app import cli_models, config, i18n, open_link, prefs, updates
@@ -54,6 +55,7 @@ class App:
         self.location = library_api.LibraryLocation(self)
         self.folder_watch = FolderWatch(self)
         self.presence = None  # presence.Presence，serve() 里设
+        self.base_url = ""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -241,6 +243,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/fonts":
             from ..app import fonts
             return self._json(200, {"fonts": fonts.list_families(fresh=parse_qs(url.query).get("fresh") == ["1"])})
+        if path == "/api/agent/status":
+            return self._json(200, {
+                "browser_available": browser_bridge.is_available(),
+                "tools": [t["name"] for t in agent_tools.tool_specs()],
+            })
         if path == "/api/prefs":
             return self._json(200, prefs.load())
         if path == "/api/chat/models":
@@ -331,8 +338,15 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(404, {"error": "not found"})
 
     # ---------- POST ----------
+    def _valid_post_token(self) -> bool:
+        if self.headers.get("X-Token") == self.app.token:
+            return True
+        auth = (self.headers.get("Authorization") or "").strip()
+        return auth == f"Bearer {self.app.token}"
+
     def do_POST(self):
-        if self.headers.get("X-Token") != self.app.token:  # 挡住别的网页跨站写
+        if not self._valid_post_token():  # 挡住别的网页跨站写
+            self.close_connection = True
             return self._json(403, {"error": "bad token"})
         try:
             with self.app.location.request("POST", self.path):
@@ -388,6 +402,21 @@ class Handler(BaseHTTPRequestHandler):
             return self._import_result(ws, fresh, q.get("translate", "1") == "1", q.get("scope"),
                                        read=q.get("read") == "1", model=q.get("model", ""), target=q.get("target", ""),
                                        translation_extra=q.get("translation_extra", ""), category=q.get("category", "") if q.get("babeldoc") != "1" else "")
+        if path == "/mcp":
+            raw = self._body()
+            try:
+                payload = json.loads(raw or b"{}")
+            except ValueError:
+                return self._json(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
+            run_id = (self.headers.get("X-Noetis-Run") or "").strip() or None
+            reply = mcp_server.handle_message(lib, payload, run_id=run_id)
+            if reply is None:
+                return self._send(202, b"", "application/json; charset=utf-8")
+            return self._json(200, reply)
+        if path == "/api/agent/browser/register":
+            body = json.loads(self._body() or b"{}")
+            browser_bridge.register(body.get("url", ""), body.get("secret", ""))
+            return self._json(200, {"ok": True})
         if path == "/api/browser":
             self._body()
             ws = lib.ensure_builtin_browser()

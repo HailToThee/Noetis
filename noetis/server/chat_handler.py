@@ -5,6 +5,7 @@ import threading
 from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from ..agent import tools as agent_tools
 from ..chat import answer_styles, chat, chat_models, chat_options, chat_sessions, chat_store, documents, library_search
 from ..app import config
 from ..app.i18n import tr
@@ -65,6 +66,9 @@ def handle(self, ws, body: dict):
     scope = body.get("library_scope")
     if scope is not None:
         user["library_scope"] = scope
+    agent_mode = bool(body.get("agent_mode"))
+    if agent_mode:
+        user["agent_mode"] = True
     images = chat.receive_images(ws, body.get("images"), ecfg)
     user["images"] = images
     engine = m.get("engine") or ecfg.get("engine") or ""
@@ -96,10 +100,29 @@ def handle(self, ws, body: dict):
     persisted = False
     meter = usage.Meter(ecfg["engine"])
     sink: list = []
+    send_lock = threading.Lock()
+    run_id = ""
+    mcp_cfg = None
 
     def send(obj):
-        self.wfile.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
-        self.wfile.flush()
+        with send_lock:
+            self.wfile.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
+            self.wfile.flush()
+
+    if agent_mode:
+        ecfg["_agent_mode"] = True
+        run_id = agent_tools.start_run(send, default_paper_id=ws.id)
+        base_url = getattr(self.app, "base_url", "") or ""
+        if not base_url:
+            srv = getattr(self, "server", None)
+            addr = getattr(srv, "server_address", None)
+            if isinstance(addr, tuple) and len(addr) >= 2 and addr[1]:
+                base_url = f"http://127.0.0.1:{addr[1]}"
+        if base_url:
+            mcp_cfg = {
+                "url": f"{base_url.rstrip('/')}/mcp",
+                "headers": {"X-Token": self.app.token, "X-Noetis-Run": run_id},
+            }
 
     def stored_session_fields():
         nonlocal session
@@ -234,13 +257,21 @@ def handle(self, ws, body: dict):
             if openai_msgs is not None:
                 o_opts = dict(ecfg.get("openai") or {})
                 o_opts["_messages"] = openai_msgs
-                if openai_api_kind == "responses":
+                if agent_mode:
+                    o_opts["_agent_tools"] = agent_tools.openai_tool_specs()
+                    o_opts["_tool_executor"] = lambda name, args: agent_tools.execute(self.app.lib, name, args, run_id=run_id)
+                elif openai_api_kind == "responses":
                     o_opts.update(_previous_response_id=openai_previous_id, _store_responses=True,
                                   _on_response=lambda rid: sink.append(rid))
                     if openai_full_msgs is not None:
                         o_opts["_fallback_messages"] = openai_full_msgs
                 ecfg["openai"] = o_opts
-            if scope is not None and not sources and not (refs or attachments or user["documents"]):
+            elif agent_mode and engine == "openai":
+                o_opts = dict(ecfg.get("openai") or {})
+                o_opts["_agent_tools"] = agent_tools.openai_tool_specs()
+                o_opts["_tool_executor"] = lambda name, args: agent_tools.execute(self.app.lib, name, args, run_id=run_id)
+                ecfg["openai"] = o_opts
+            if scope is not None and not sources and not (refs or attachments or user["documents"]) and not agent_mode:
                 pieces.append(tr("没有找到相关段落"))
                 send({"t": pieces[-1]})
             else:
@@ -260,11 +291,19 @@ def handle(self, ws, body: dict):
                         cli_options["_title"] = "Noetis · " + name
                     if fresh_prompt:
                         cli_options["_fresh_prompt"] = fresh_prompt
+                    if agent_mode and mcp_cfg and engine in ("opencode", "claude", "codex"):
+                        cli_options["_mcp"] = mcp_cfg
                     ecfg[engine] = cli_options
                 elif scope is None and engine == "codex" and not cap:
                     base_codex = ecfg.get("codex") if isinstance(ecfg.get("codex"), dict) else {}
-                    ecfg["codex"] = {**(base_codex or {}), "_no_session": True, "_chat": True,
-                                     "_workdir": str(workdir), "_source": str(ws.root)}
+                    codex_opts = {**(base_codex or {}), "_no_session": True, "_chat": True,
+                                  "_workdir": str(workdir), "_source": str(ws.root)}
+                    if agent_mode and mcp_cfg:
+                        codex_opts["_mcp"] = mcp_cfg
+                    ecfg["codex"] = codex_opts
+                elif agent_mode and mcp_cfg and engine in ("opencode", "claude", "codex"):
+                    base_options = ecfg.get(engine) if isinstance(ecfg.get(engine), dict) else {}
+                    ecfg[engine] = {**(base_options or {}), "_chat": True, "_mcp": mcp_cfg}
                 try:
                     for piece in chat.stream(ecfg, prompt_text, cwd, cancel, seen, meter,
                                              **image_options, **stream_kwargs):
@@ -297,6 +336,8 @@ def handle(self, ws, body: dict):
         except OSError:
             pass
     finally:
+        if run_id:
+            agent_tools.end_run(run_id)
         saved = chat_store.get(ws, tid) or {}
         retained = {name for message in saved.get("messages", [])
                     for name in message.get("images", [])}

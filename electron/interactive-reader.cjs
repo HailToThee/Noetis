@@ -726,6 +726,40 @@ function register({ app, ipcMain, WebContentsView, session, trustedWindow, backe
     entry.translated = ['original-first', 'translation-first'].includes(translated) ? translated : translated === true;
     if (entry.ready && entry.contents && !entry.contents.isDestroyed()) entry.contents.send('noetis:interactive-language', entry.translated);
   });
+
+  async function ensureAgentEntry() {
+    const currentEntry = active ? entries.get(active) : null;
+    if (currentEntry && currentEntry.webMode && currentEntry.contents && !currentEntry.contents.isDestroyed()) {
+      return currentEntry;
+    }
+    for (const candidate of entries.values()) {
+      if (candidate.webMode && candidate.contents && !candidate.contents.isDestroyed()) {
+        return candidate;
+      }
+    }
+    const info = await backendJson('/api/library');
+    if (!info?.token) throw new Error('Backend token unavailable');
+    const browserInfo = await backendJson('/api/browser', info.token, {});
+    const id = browserInfo?.id;
+    if (!id) throw new Error('Could not open built-in browser');
+    const win = getWindow();
+    if (win && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()) {
+      void win.webContents.executeJavaScript(
+        `window.noetisTabs?.open?.(${JSON.stringify('/read/' + id)})`
+      ).catch(() => {});
+    }
+    for (let i = 0; i < 20; i += 1) {
+      const e = entries.get(id);
+      if (e && e.contents && !e.contents.isDestroyed()) return e;
+      await new Promise(r => setTimeout(r, 150));
+    }
+    return await openEntry(id, 'online', true);
+  }
+
+  return {
+    ensureAgentEntry,
+    syncAgentEntry: entry => extractWebContent(entry, { force: true }),
+  };
 }
 
 module.exports = { register, translations, fitBounds };

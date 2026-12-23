@@ -40,6 +40,7 @@ def serve(port: int | None = None, open_browser: bool = False, path: str = "/", 
     except OSError:
         httpd = _Server(("127.0.0.1", 0), Handler)
     url = f"http://127.0.0.1:{httpd.server_address[1]}"
+    app.base_url = url
     log.info("startup http-bound +%.0fms", (time.monotonic() - started) * 1000)
     app.shutdown = httpd.shutdown
     app.location.marker.start()

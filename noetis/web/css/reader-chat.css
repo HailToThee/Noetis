@@ -202,3 +202,21 @@ body.ch-open #chatpanel { transform: none; }
 #chatTemplateDialog .input { width: 100%; box-sizing: border-box; }
 #chatTemplateDialog textarea { height: auto; resize: none; }
 #chatTemplateDialog [role=alert] { color: var(--danger); font-size: 13px; }
+
+/* AutoResearch 模式开关与实时 Agent 执行步骤 */
+.ch-top-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 2px; }
+.ch-agent-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--rule-2); flex: none; transition: background .15s; }
+.ch-agent.on .ch-agent-dot { background: var(--accent); }
+.ch-tools-slot:empty { display: none; }
+.ch-tools { margin: 6px 0 8px; padding: 6px 10px; border-radius: 9px; background: var(--surface-2); border: 1px solid var(--rule); font: 12px/1.5 var(--ui); color: var(--ink-2); }
+.ch-tools summary { cursor: pointer; font-weight: 500; color: var(--ink-2); user-select: none; list-style: none; display: flex; align-items: center; gap: 6px; }
+.ch-tools summary::-webkit-details-marker { display: none; }
+.ch-tools summary::before { content: "▸"; font-size: 10px; color: var(--ink-3); transition: transform .15s; }
+.ch-tools[open] summary::before { transform: rotate(90deg); }
+.ch-tool-list { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--rule); }
+.ch-tool-step { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: var(--ink-2); }
+.ch-tool-step .spin { width: 11px; height: 11px; flex: none; }
+.ch-tool-ok { color: var(--accent); font-weight: 600; flex: none; width: 12px; text-align: center; }
+.ch-tool-err { color: var(--danger); font-weight: 700; flex: none; width: 12px; text-align: center; }
+.ch-tool-name { flex: none; font-weight: 500; color: var(--ink); }
+.ch-tool-detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); }

@@ -789,8 +789,13 @@ def stream(ecfg: dict, text: str, cwd: Path, cancel: threading.Event, on_model=N
         image_note = "\n\n读者附上的图片，请用读图工具查看这些本地文件：\n" + "\n".join(str(path) for path in images)  # i18n-ok
         text += image_note
         append_fresh(image_note)
+    agent_mode = bool(ecfg.get("_agent_mode"))
+    if agent_mode:
+        from ..agent import tools as agent_tools
+        text += agent_tools.AUTORESEARCH_PROMPT
+        append_fresh(agent_tools.AUTORESEARCH_PROMPT)
     try:
-        if library_scope and e != "openai":
+        if library_scope and e != "openai" and not agent_mode:
             ecfg[e]["lean"] = True
             if e == "opencode":
                 yield from opencode_cli.stream(ecfg["opencode"], text, cwd, images, cancel, meter)
@@ -806,16 +811,27 @@ def stream(ecfg: dict, text: str, cwd: Path, cancel: threading.Event, on_model=N
         elif e == "openai":
             openai_options = ecfg["openai"]
             active_messages = messages if messages is not None else openai_options.get("_messages")
+            agent_tool_specs = openai_options.get("_agent_tools")
+            tool_executor = openai_options.get("_tool_executor")
             if active_messages is not None:
                 if any(isinstance(m, dict) and m.get("images") for m in active_messages):
                     openai_options["vision"] = True
+                api_options = {k: v for k, v in openai_options.items() if not k.startswith("_")}
+                if agent_mode and agent_tool_specs and callable(tool_executor):
+                    from ..agent import tools as agent_tools
+                    augmented = [dict(m) for m in active_messages]
+                    if augmented and augmented[0].get("role") == "system":
+                        augmented[0]["content"] = str(augmented[0].get("content") or "") + agent_tools.AUTORESEARCH_PROMPT
+                    else:
+                        augmented.insert(0, {"role": "system", "content": agent_tools.AUTORESEARCH_PROMPT.strip()})
+                    yield from openai_api.stream_with_tools(api_options, augmented, agent_tool_specs, tool_executor, cancel, meter)
+                    return
                 active_previous = (previous_response_id if previous_response_id is not None
                                    else openai_options.get("_previous_response_id"))
                 active_store = store if store is not None else openai_options.get("_store_responses")
                 active_callback = on_response if on_response is not None else openai_options.get("_on_response")
                 active_fallback = (fallback_messages if fallback_messages is not None
                                    else openai_options.get("_fallback_messages"))
-                api_options = {k: v for k, v in openai_options.items() if not k.startswith("_")}
                 yield from openai_api.stream(api_options, "", cancel, meter, images=None,
                                              messages=active_messages,
                                              previous_response_id=active_previous, store=active_store,
@@ -823,6 +839,11 @@ def stream(ecfg: dict, text: str, cwd: Path, cancel: threading.Event, on_model=N
                                              fallback_messages=active_fallback)
             else:
                 api_options = {k: v for k, v in openai_options.items() if not k.startswith("_")}
+                if agent_mode and agent_tool_specs and callable(tool_executor):
+                    yield from openai_api.stream_with_tools(
+                        api_options, [{"role": "user", "content": text}], agent_tool_specs, tool_executor, cancel, meter
+                    )
+                    return
                 yield from openai_api.stream(api_options, text, cancel, meter, images=images)
         elif e == "opencode":
             options = chat_tools.for_chat(ecfg)
@@ -858,10 +879,24 @@ def _stream_claude(c: dict, text: str, cwd: Path, cancel, on_model=None, meter=N
         session = engines.new_claude_session_id()
         remember_session(session)
 
+    mcp = c.get("_mcp") if isinstance(c.get("_mcp"), dict) and c.get("_mcp", {}).get("url") else None
+    mcp_file = None
+    if mcp:
+        mcp_file = work_cwd / ".noetis-mcp.json"
+        mcp_payload = {"mcpServers": {"noetis-research": {
+            "type": "http",
+            "url": str(mcp["url"]),
+            "headers": {str(k): str(v) for k, v in (mcp.get("headers") or {}).items()},
+        }}}
+        mcp_file.write_text(json.dumps(mcp_payload, ensure_ascii=False), encoding="utf-8")
+
     def build_args(*, stateless: bool = False, session_id: str = "", is_fresh: bool = False) -> list[str]:
+        allowed = chat_tools.READ_TOOLS + (",mcp__noetis-research__*" if mcp_file else "")
         args = [exe, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-                "--allowedTools", chat_tools.READ_TOOLS, "--disallowedTools", chat_tools.DENIED_TOOLS,
+                "--allowedTools", allowed, "--disallowedTools", chat_tools.DENIED_TOOLS,
                 "--strict-mcp-config", "--disable-slash-commands"]
+        if mcp_file:
+            args += ["--mcp-config", str(mcp_file)]
         if stateless or not session_id:
             args += ["--no-session-persistence"]
         elif is_fresh:
@@ -927,6 +962,9 @@ def _stream_claude(c: dict, text: str, cwd: Path, cancel, on_model=None, meter=N
             yield from attempt(fresh_prompt, build_args(session_id=new_session, is_fresh=True), with_tools=True)
             return
         raise
+    finally:
+        if mcp_file:
+            mcp_file.unlink(missing_ok=True)
 
 
 def _stream_once(args: list[str], text: str, cwd: Path, cancel, on_model=None, meter=None, on_session=None) -> Iterator[str]:

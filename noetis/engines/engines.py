@@ -192,9 +192,18 @@ def archive_codex_session(exe: str, session_id: str) -> bool:
 
 
 def _popen(args: list[str], cwd: Path):
+    env = netcheck.proxy_env()
+    if env is not None:
+        existing = [item.strip() for item in str(env.get("NO_PROXY") or env.get("no_proxy") or "").split(",") if item.strip()]
+        if "127.0.0.1" not in existing or "localhost" not in existing:
+            env = dict(env)
+            for host in ("127.0.0.1", "localhost"):
+                if host not in existing:
+                    existing.append(host)
+            env["NO_PROXY"] = ",".join(existing)
     return subprocess.Popen(args, cwd=str(cwd), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, encoding="utf-8", errors="replace", creationflags=_NO_WINDOW,
-                            env=netcheck.proxy_env())
+                            env=env)
 
 
 def run_claude(c: dict, prompt: str, cwd: Path, cancel=None, meter=None) -> str:
@@ -344,6 +353,13 @@ def _codex_once(exe: str, c: dict, prompt: str, cwd: Path, images: list[Path], c
             args += ["--ephemeral"]
     if c.get("model"):
         args += ["--model", c["model"]]
+    mcp = c.get("_mcp") if c.get("_chat") else None
+    if isinstance(mcp, dict) and mcp.get("url"):
+        args += ["-c", f'mcp_servers.noetis_research.url={json.dumps(str(mcp["url"]))}']
+        headers = mcp.get("headers") or {}
+        if headers:
+            pairs = ", ".join(f"{json.dumps(str(k))} = {json.dumps(str(v))}" for k, v in headers.items())
+            args += ["-c", f"mcp_servers.noetis_research.http_headers={{{pairs}}}"]
     for img in images:
         args += ["-i", str(img)]
     user_extra = list(c.get("extra_args") or [])

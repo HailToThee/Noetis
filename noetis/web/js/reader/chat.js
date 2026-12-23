@@ -9,7 +9,7 @@
   "use strict";
   const S = PR.state;
   const panel = () => PR.$("#chatpanel");
-  const st = { loaded: false, threads: [], cur: null, localSeq: 0, models: [], def: "", model: "", answerStyle: "standard", listOpen: false, menuOpen: false, styleOpen: false, usageOpen: false, limits: null, refs: [], streaming: null, draft: "" };
+  const st = { loaded: false, threads: [], cur: null, localSeq: 0, models: [], def: "", model: "", answerStyle: "standard", listOpen: false, menuOpen: false, styleOpen: false, usageOpen: false, limits: null, refs: [], streaming: null, draft: "", agentMode: !!PR.ls?.get?.("noetis-chat-agent-mode", false) };
   const styles = PR.chatStyles;
   const styleOfThread = t => styles.resolve(t?.answer_style);
   let defaultStyle = "standard", pickedStyle = false;
@@ -138,6 +138,33 @@
       '<button class="tx" data-c="rename" title="' + (st.streaming ? PR.t("请先停止当前回答") : PR.t("改名")) + '"' + (st.streaming ? ' disabled' : '') + '>' + PR.icon("edit", "sm") + '</button><button class="tx" data-c="del" title="' + (st.streaming ? PR.t("请先停止当前回答") : PR.t("删除")) + '"' + (st.streaming ? ' disabled' : '') + '>' + PR.icon("trash", "sm") + "</button></div>").join("");
     return '<div class="ch-list"><button class="ch-thread newt" data-c="new">' + PR.icon("plus", "sm") + PR.t("新对话") + "</button>" + (rows || '<div class="hint" style="padding:10px 12px">' + PR.t("还没有对话。") + "</div>") + "</div>";
   }
+  function toolLabel(name) {
+    const map = {
+      browser_state: PR.t("读取当前网页"),
+      browser_screenshot: PR.t("截取网页画面"),
+      browser_navigate: PR.t("打开网页"),
+      browser_click: PR.t("点击网页元素"),
+      browser_type: PR.t("输入网页内容"),
+      browser_scroll: PR.t("滚动网页"),
+      browser_back: PR.t("网页后退"),
+      library_search: PR.t("检索文献库"),
+      library_read_paper: PR.t("读取论文原文"),
+      library_import_paper: PR.t("导入论文"),
+      research_save_note: PR.t("保存调研笔记"),
+    };
+    return map[name] || name;
+  }
+  function toolStepsHtml(steps, live) {
+    if (!steps || !steps.length) return "";
+    const rows = steps.map((step) => {
+      const icon = step.status === "running" ? '<span class="spin"></span>' : step.status === "error" ? '<span class="ch-tool-err">!</span>' : '<span class="ch-tool-ok">✓</span>';
+      return '<div class="ch-tool-step ' + PR.esc(step.status || "done") + '">' + icon +
+        '<span class="ch-tool-name">' + PR.esc(toolLabel(step.name)) + '</span>' +
+        (step.detail ? '<span class="ch-tool-detail" title="' + PR.esc(step.detail) + '">' + PR.esc(step.detail) + '</span>' : '') + '</div>';
+    }).join("");
+    return '<details class="ch-tools"' + (live ? " open" : "") + '><summary>' +
+      PR.t("Agent 步骤（{n}）", { n: steps.length }) + '</summary><div class="ch-tool-list">' + rows + '</div></details>';
+  }
   function msgHtml(m) {
     if (m.role === "user") {
       return '<div class="cm user"><div class="bubble">' + PR.md(m.content, { cite: false, xref: false }) + "</div>" + (m.library_scope ? '<small class="hint">' + PR.esc(PR.chatSources.scopeName(m.library_scope)) + '</small>' : '') + imagesHtml(m.images || [], false) + fileDraft.html(m.documents || [], false) +
@@ -149,6 +176,7 @@
     const styleName = m.answer_style_name || (m.answer_style !== "standard" && styles.name(m.answer_style));
     return '<div class="cm ai' + (m.error ? " err" : "") + '" data-id="' + PR.esc(m.id || "") + '"><div class="who"><span class="av">' + PR.icon("sparkle", "sm") + "</span>" + PR.esc(m.model || "AI") +
       (styleName ? '<span class="cm-style">' + PR.esc(styleName) + "</span>" : "") + (live ? ' <span class="spin"></span>' : "") + "</div>" +
+      '<div class="ch-tools-slot">' + toolStepsHtml(m.tool_steps, live) + "</div>" +
       '<div class="body">' + (m.error ? PR.esc(m.error) : m.content ? PR.chatSources.body(m) : '<p class="thinking"><i></i><i></i><i></i></p>') + "</div>" +
       PR.chatSources.references(m) +
       (!live && !m.error && m.id ? '<div class="acts"><button data-c="copy">' + PR.icon("copy", "sm") + PR.t("复制") + "</button>" + (PR.canChat() ? '<button data-c="pin" class="' + (pinned ? "pinned" : "") + '" title="' + PR.t("作为 AI 讨论放到这段旁边") + '">' + PR.icon("note", "sm") + (pinned ? PR.t("已放页边") : PR.t("放到页边")) + "</button>" : "") +
@@ -182,8 +210,11 @@
     return '<div class="ch-compose" data-drop-file="' + PR.t("松开以添加附件") + '" data-drop-quote="' + PR.t("松开以引用选段") + '">' + (chips ? '<div class="ch-chips">' + chips + "</div>" : "") +
       fileDraft.html(st.documents, true) + (fileStatus ? '<div class="ch-attach-status" role="status">' + PR.esc(fileStatus) + '</div>' : '') +
       imagesHtml(st.images, true) + (imageStatus ? '<div class="ch-attach-status" role="' + (st.imageError ? 'alert' : 'status') + '">' + PR.esc(imageStatus) + '</div>' : '') +
+      '<div class="ch-top-pills">' +
       '<button class="ch-pill ch-scope" type="button" data-c="scope" aria-haspopup="dialog"' + (st.streaming ? " disabled" : "") + '>' +
       PR.t("参考范围") + " · " + PR.esc(PR.chatSources.scopeName(st.scope)) + PR.icon("chevron", "sm") + '</button>' +
+      '<button class="ch-pill ch-agent' + (st.agentMode ? " on" : "") + '" type="button" data-c="agent" aria-pressed="' + (st.agentMode ? "true" : "false") + '" title="' + PR.esc(PR.t("开启后 AI 可调用内置浏览器与文献库工具执行多步调研")) + '"' + (st.streaming ? " disabled" : "") + '>' +
+      '<span class="ch-agent-dot" aria-hidden="true"></span><span>AutoResearch</span></button></div>' +
       '<textarea id="chatInput" rows="1" aria-label="' + PR.t("提问，可粘贴图片") + '" placeholder="' + (st.images.length ? PR.t("补充问题，或直接发送图片…") : PR.t("输入问题，或粘贴截图…")) + '">' + PR.esc(st.draft) + "</textarea>" +
       '<div class="ch-bar"><button class="ch-model" data-c="menu" title="' + PR.esc(m.label) + ' · ' + PR.t("换模型和思考强度") + '"' + (st.streaming ? ' disabled' : '') + '><span class="ch-model-name">' + PR.esc(m.label) + '</span>' + PR.chatEffort.suffix(st, m) + PR.icon("chevron", "sm") + "</button>" + styles.picker(st) + attach + menu +
       '<span class="grow"></span>' + PR.usageChip(st.limits, thread() && thread().messages, st.usageOpen) +
@@ -210,7 +241,10 @@
     if (input) PR.autosize(input);
   }
   function renderLive() {
-    const node = st.streaming && PR.$("#chatList .cm.ai:last-child .body");
+    if (!st.streaming) return;
+    const slot = PR.$("#chatList .cm.ai:last-child .ch-tools-slot");
+    if (slot) slot.innerHTML = toolStepsHtml(st.streaming.msg.tool_steps, true);
+    const node = PR.$("#chatList .cm.ai:last-child .body");
     if (!node) return;
     node.innerHTML = st.streaming.msg.content ? PR.chatSources.body(st.streaming.msg) : '<p class="thinking"><i></i><i></i><i></i></p>';
     const box = PR.$("#chatList");
@@ -255,7 +289,7 @@
     try {
       const res = await fetch("/api/p/" + PR.pid + "/chat", {
         method: "POST", signal: ctrl.signal, headers: { "Content-Type": "application/json", "X-Token": PR.token || "" },
-        body: JSON.stringify({ library_scope: sourceScope, context_scope: refs.length ? "selection" : "paper", thread: t.local ? null : t.id, text, anchor: user.anchor, quote: user.quote, page: user.page || (PR.state.paper?.meta?.source_type === "web" ? null : PR.originalView?.currentPage?.() || null), refs, note: noteId || null, model: modelId, answer_style: answerStyle, chat_options: chatOptions, images, documents,
+        body: JSON.stringify({ library_scope: sourceScope, context_scope: refs.length ? "selection" : "paper", agent_mode: !!st.agentMode, thread: t.local ? null : t.id, text, anchor: user.anchor, quote: user.quote, page: user.page || (PR.state.paper?.meta?.source_type === "web" ? null : PR.originalView?.currentPage?.() || null), refs, note: noteId || null, model: modelId, answer_style: answerStyle, chat_options: chatOptions, images, documents,
           ...(c?.context ? { context: c.context } : {}), ...(c?.url ? { url: c.url } : {}), ...(c?.title ? { title: c.title } : {}) }),
       });
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "HTTP " + res.status);
@@ -276,6 +310,17 @@
           if (ev.model) msg.model = ev.model;
           if (ev.answer_style) msg.answer_style = t.answer_style = ev.answer_style;
           if (ev.answer_style_name) msg.answer_style_name = ev.answer_style_name;
+          if (ev.tool) {
+            msg.tool_steps = msg.tool_steps || [];
+            const last = msg.tool_steps[msg.tool_steps.length - 1];
+            if (last && last.name === ev.tool.name && last.status === "running" && ev.tool.status !== "running") {
+              last.status = ev.tool.status;
+              if (ev.tool.detail) last.detail = ev.tool.detail;
+            } else {
+              msg.tool_steps.push({ name: ev.tool.name, status: ev.tool.status || "running", detail: ev.tool.detail || "" });
+            }
+            renderLiveSoon();
+          }
           if (ev.t) { msg.content += ev.t; renderLiveSoon(); }
           if (ev.done) { msg.id = ev.id; if (ev.usage) msg.usage = ev.usage; if (ev.usage && ev.usage.limits) st.limits = { limits: ev.usage.limits, at: Date.now() / 1000 }; }
           if (ev.error) msg.error = ev.error;
@@ -317,6 +362,7 @@
     const row = b.closest(".ch-thread[data-t]");
     if (c === "close") return PR.toggleChat(false);
     if (c === "scope" && !st.streaming) return PR.chatSources.open(st.scope, value => { st.scope = value; render(); focusInput(); });
+    if (c === "agent" && !st.streaming) { st.agentMode = !st.agentMode; PR.ls?.set?.("noetis-chat-agent-mode", st.agentMode); render(); return focusInput(); }
     if (c === "attach") return PR.$("#chatFileInput")?.click();
     if (c === "unfile") { st.documents.splice(Number(b.dataset.i), 1); st.fileError = ""; return render(); }
     if (c === "unimage") { st.images.splice(Number(b.dataset.i), 1); st.imageError = ""; render(); return focusInput(); }

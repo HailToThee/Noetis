@@ -12,7 +12,7 @@
   const browserBtn = PR.$("#browserBtn");
   if (browserBtn) {
     browserBtn.title = PR.t("内置浏览器");
-    browserBtn.setAttribute("aria-label", browserBtn.title);
+    browserBtn.setAttribute?.("aria-label", browserBtn.title);
     browserBtn.onclick = async () => {
       browserBtn.disabled = true;
       try {

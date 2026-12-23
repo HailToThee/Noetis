@@ -12,8 +12,11 @@ const { registerExports } = require("./desktop-exports.cjs");
 const deepLink = require("./deep-link.cjs");
 const desktopTabs = require("./desktop-tabs.cjs");
 const interactiveReader = require("./interactive-reader.cjs");
+const { createBrowserAgent } = require("./browser-agent.cjs");
 const dataDir = require("./data-dir.cjs");
 const packageJson = require("../package.json");
+let interactiveController = null;
+let browserAgent = null;
 
 if (packageJson.noetis?.disableUpdates === true) process.env.NOETIS_NO_UPDATES = "1";
 
@@ -391,6 +394,7 @@ async function createWindow() {
     openingWindow.show();
     startup.mark(app, "startup-window-visible");
     const url = await startBackend();
+    if (browserAgent) void browserAgent.registerWithBackend().catch(() => {});
     if (mainWindow !== openingWindow || quitting) return;
     const first = desktopTabs.shellUrl(url, pendingOpen);
     pendingOpen = undefined;
@@ -425,7 +429,8 @@ if (!app.requestSingleInstanceLock()) {
     openLink(deepLink.openPath(link));
   });
   app.whenReady().then(() => {
-    interactiveReader.register({ app, ipcMain, WebContentsView, session, trustedWindow, backendJson, getWindow: () => mainWindow, shell });
+    interactiveController = interactiveReader.register({ app, ipcMain, WebContentsView, session, trustedWindow, backendJson, getWindow: () => mainWindow, shell });
+    browserAgent = createBrowserAgent({ getController: () => interactiveController, backendJson, getWindow: () => mainWindow });
     registerExports({ app, ipcMain, dialog, getWindow: () => mainWindow, trustedWindow });
     deepLink.register(app, process);
     registerUpdates({
@@ -435,6 +440,7 @@ if (!app.requestSingleInstanceLock()) {
       recover: async () => {
         if (backend) return;  // 后端没停（正在翻译、拒绝关闭）：页面别刷新，弹窗留着显示原因
         const url = await startBackend();
+        if (browserAgent) void browserAgent.registerWithBackend().catch(() => {});
         if (mainWindow) await mainWindow.loadURL(desktopTabs.shellUrl(url));
       },
     });
@@ -443,6 +449,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("before-quit", event => {
     if (quitting) return;
     quitting = true;
+    browserAgent?.close();
     if (!backend) return;
     event.preventDefault();
     savePageState().then(() => stopBackendGracefully().catch(stopBackend)).then(() => app.quit())

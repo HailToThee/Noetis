@@ -557,6 +557,95 @@ def stream(o: dict, text: str = "", cancel=None, meter=None, images: list[Path] 
     yield from _stream_body(o, fallback, cancel, meter, None)
 
 
+def stream_with_tools(o: dict, messages: list[dict], tool_specs: list[dict], executor, cancel=None,
+                      meter=None, *, max_rounds: int = 12) -> Iterator[str]:
+    """OpenAI Chat Completions streaming loop with function calling for AutoResearch/Browser Agent."""
+    if cancel is not None and cancel.is_set():
+        raise Cancelled()
+    chat_o = {**o, "api": "chat"}
+    conv = _chat_messages(messages)
+    for _round in range(max_rounds):
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
+        body = {"model": chat_o["model"], "messages": conv, "tools": tool_specs, "tool_choice": "auto"}
+        body = _apply_body_options(chat_o, body, "chat", stream=True, temperature=0.3)
+        r = _open_stream(chat_o, body, cancel)
+        content_parts: list[str] = []
+        tool_calls_by_idx: dict[int, dict] = {}
+        finish_reason = None
+        with r:
+            for ev in _events(r, cancel):
+                if ev is None:
+                    break
+                if ev.get("error"):
+                    raise EngineError(tr("接口返回出错：{err}", err=ev["error"]))
+                if ev.get("usage") and meter is not None:
+                    meter.add(**usage.from_openai(ev))
+                choice = (ev.get("choices") or [{}])[0]
+                if choice.get("finish_reason"):
+                    finish_reason = choice["finish_reason"]
+                delta = choice.get("delta") or {}
+                piece = delta.get("content") or ""
+                if piece:
+                    content_parts.append(piece)
+                    yield piece
+                for tc in delta.get("tool_calls") or []:
+                    idx = int(tc.get("index", 0))
+                    slot = tool_calls_by_idx.setdefault(
+                        idx, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}}
+                    )
+                    if tc.get("id"):
+                        slot["id"] = str(tc["id"])
+                    fn = tc.get("function") or {}
+                    if fn.get("name"):
+                        slot["function"]["name"] += str(fn["name"])
+                    if fn.get("arguments"):
+                        slot["function"]["arguments"] += str(fn["arguments"])
+        if finish_reason not in ("tool_calls", "function_call") and not tool_calls_by_idx:
+            if finish_reason:
+                _check_finish(finish_reason)
+            return
+        ordered_calls = [tool_calls_by_idx[i] for i in sorted(tool_calls_by_idx)]
+        if not ordered_calls:
+            return
+        assistant_msg: dict = {"role": "assistant", "content": "".join(content_parts) or None, "tool_calls": ordered_calls}
+        conv.append(assistant_msg)
+        if content_parts:
+            yield "\n\n"
+        pending_images: list[Path] = []
+        for call in ordered_calls:
+            if cancel is not None and cancel.is_set():
+                raise Cancelled()
+            call_id = call.get("id") or f"call_{_round}_{len(conv)}"
+            fn = call.get("function") or {}
+            name = str(fn.get("name") or "")
+            raw_args = str(fn.get("arguments") or "{}")
+            try:
+                parsed_args = json.loads(raw_args) if raw_args.strip() else {}
+            except ValueError:
+                parsed_args = {}
+            outcome = executor(name, parsed_args)
+            result_text = str((outcome or {}).get("text") or "")
+            if outcome and outcome.get("image_path"):
+                pending_images.append(Path(outcome["image_path"]))
+            conv.append({"role": "tool", "tool_call_id": call_id, "content": result_text[:20000]})
+        if pending_images and chat_o.get("vision", True):
+            urls = []
+            for img in pending_images[:2]:
+                try:
+                    urls.append(_image_data_url(img))
+                except OSError:
+                    continue
+            if urls:
+                conv.append({
+                    "role": "user",
+                    "content": _messages_content_parts(
+                        "Here is the captured browser viewport screenshot from the previous tool call.",
+                        urls, text_type="text", image_type="image_url",
+                    ),
+                })
+
+
 _DONE, _EMPTY, _PARTIAL = object(), object(), object()
 
 

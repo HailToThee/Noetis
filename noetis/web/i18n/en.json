@@ -2235,5 +2235,17 @@
   "网页没有正文。": "The page has no body content.",
   "没有找到足够的博客正文；网页可能需要登录或无法在浏览器中加载。": "Not enough article text was found; the page may require a login or cannot be loaded in the browser.",
   "内置浏览器": "Built-in Browser",
-  "无法打开内置浏览器": "Could not open built-in browser"
+  "无法打开内置浏览器": "Could not open built-in browser",
+  "读取当前网页": "Read current webpage",
+  "截取网页画面": "Capture webpage screenshot",
+  "打开网页": "Open webpage",
+  "点击网页元素": "Click webpage element",
+  "输入网页内容": "Type into webpage",
+  "滚动网页": "Scroll webpage",
+  "网页后退": "Browser back",
+  "检索文献库": "Search library",
+  "读取论文原文": "Read paper text",
+  "保存调研笔记": "Save research note",
+  "Agent 步骤（{n}）": "Agent steps ({n})",
+  "开启后 AI 可调用内置浏览器与文献库工具执行多步调研": "Allow AI to use the built-in browser and library tools for multi-step research"
 }
