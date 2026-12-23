@@ -22,25 +22,27 @@
   <span class="ar-proj-meta" id="arProjectMeta"></span>
 </header>
 
-<div class="ar-shell">
-  <aside class="ar-left">
-    <section class="ar-sec">
+<div class="ar-shell" id="arShell">
+  <aside class="ar-left" id="arLeft">
+    <section class="ar-sec ar-sec-proj" id="arSecProj">
       <div class="ar-sec-head">
         <h3>研究项目</h3>
         <button class="btn sm" id="arNewProjectBtn" type="button" title="新建研究项目">+</button>
       </div>
       <div class="ar-list" id="arProjectList"></div>
     </section>
+    <div class="ar-grip-h" id="arGripProj" role="separator" aria-orientation="horizontal" title="拖动调整高度（双击恢复）"></div>
 
-    <section class="ar-sec">
+    <section class="ar-sec ar-sec-threads" id="arSecThreads">
       <div class="ar-sec-head">
         <h3>调研对话</h3>
         <button class="btn sm" id="arNewThreadBtn" type="button" title="新对话">+</button>
       </div>
       <div class="ar-list" id="arThreadList"></div>
     </section>
+    <div class="ar-grip-h" id="arGripThreads" role="separator" aria-orientation="horizontal" title="拖动调整高度（双击恢复）"></div>
 
-    <section class="ar-sec ar-sec-grow">
+    <section class="ar-sec ar-sec-grow" id="arSecTree">
       <div class="ar-sec-head">
         <h3>实验树</h3>
         <button class="btn sm" id="arNewRunBtn" type="button" title="新建实验 Worktree">+</button>
@@ -48,6 +50,7 @@
       <div class="ar-tree" id="arTree"></div>
     </section>
   </aside>
+  <div class="ar-grip-v ar-grip-left" id="arGripLeft" role="separator" aria-orientation="vertical" title="拖动调整侧栏宽度（双击恢复）"></div>
 
   <main class="ar-center">
     <div class="ar-messages" id="arMessages"></div>
@@ -64,6 +67,7 @@
     </div>
   </main>
 
+  <div class="ar-grip-v ar-grip-right" id="arGripRight" role="separator" aria-orientation="vertical" title="拖动调整面板宽度（双击恢复）"></div>
   <aside class="ar-right" id="arInspector">
     <div class="ar-empty-inspector" id="arInspectorEmpty">在左侧实验树中选择一个实验节点，或让 AutoResearch Agent 自动创建隔离 Git Worktree 运行实验。</div>
     <div class="ar-inspector-body" id="arInspectorBody" hidden>

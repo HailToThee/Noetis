@@ -594,5 +594,127 @@
     await refreshProject(true);
   };
 
+  function setupSplitters() {
+    const shell = $("#arShell");
+    const leftPane = $("#arLeft");
+    if (!shell || !leftPane) return;
+
+    const LAYOUT_KEY = "noetis-research-layout";
+    const DEFAULTS = { leftW: 232, rightW: 300, projH: 152, threadH: 168 };
+    const layout = { ...DEFAULTS };
+    try {
+      const saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) || "{}");
+      for (const k of Object.keys(DEFAULTS)) {
+        if (typeof saved[k] === "number" && Number.isFinite(saved[k])) layout[k] = saved[k];
+      }
+    } catch {}
+
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(Math.max(lo, hi), Math.round(v)));
+    const saveLayout = () => {
+      try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout)); } catch {}
+    };
+
+    function applyLayout() {
+      const shellW = shell.clientWidth || window.innerWidth || 1200;
+      const rightVisible = getComputedStyle($("#arInspector")).display !== "none";
+      const minCenter = 320;
+      const rightW = rightVisible ? clamp(layout.rightW, 180, Math.min(620, shellW - 160 - minCenter)) : 0;
+      const leftW = clamp(layout.leftW, 160, Math.min(480, shellW - rightW - minCenter));
+      shell.style.setProperty("--ar-left-w", leftW + "px");
+      if (rightVisible) shell.style.setProperty("--ar-right-w", rightW + "px");
+
+      const leftH = leftPane.clientHeight || window.innerHeight || 720;
+      const minSec = 72;
+      const projH = clamp(layout.projH, minSec, Math.max(minSec, leftH - minSec * 2));
+      const threadH = clamp(layout.threadH, minSec, Math.max(minSec, leftH - projH - minSec));
+      leftPane.style.setProperty("--ar-proj-h", projH + "px");
+      leftPane.style.setProperty("--ar-thread-h", threadH + "px");
+    }
+
+    function bindGrip(el, axis, getStart, onMove, onReset) {
+      if (!el) return;
+      el.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        const origin = axis === "x" ? e.clientX : e.clientY;
+        const startVal = getStart();
+        const bodyCls = axis === "x" ? "ar-resizing-x" : "ar-resizing-y";
+        el.classList.add("dragging");
+        document.body.classList.add(bodyCls);
+        if (el.setPointerCapture) {
+          try { el.setPointerCapture(e.pointerId); } catch {}
+        }
+        const move = (ev) => {
+          const cur = axis === "x" ? ev.clientX : ev.clientY;
+          onMove(startVal, cur - origin);
+          applyLayout();
+        };
+        const up = () => {
+          el.classList.remove("dragging");
+          document.body.classList.remove(bodyCls);
+          window.removeEventListener("pointermove", move);
+          window.removeEventListener("pointerup", up);
+          window.removeEventListener("pointercancel", up);
+          saveLayout();
+        };
+        window.addEventListener("pointermove", move);
+        window.addEventListener("pointerup", up);
+        window.addEventListener("pointercancel", up);
+      });
+      el.addEventListener("dblclick", () => {
+        onReset();
+        applyLayout();
+        saveLayout();
+      });
+    }
+
+    bindGrip(
+      $("#arGripLeft"), "x",
+      () => $("#arLeft").getBoundingClientRect().width,
+      (start, delta) => {
+        const shellW = shell.clientWidth || window.innerWidth || 1200;
+        const rightW = getComputedStyle($("#arInspector")).display !== "none" ? $("#arInspector").getBoundingClientRect().width : 0;
+        layout.leftW = clamp(start + delta, 160, Math.min(480, shellW - rightW - 320));
+      },
+      () => { layout.leftW = DEFAULTS.leftW; }
+    );
+
+    bindGrip(
+      $("#arGripRight"), "x",
+      () => $("#arInspector").getBoundingClientRect().width,
+      (start, delta) => {
+        const shellW = shell.clientWidth || window.innerWidth || 1200;
+        const leftW = $("#arLeft").getBoundingClientRect().width;
+        layout.rightW = clamp(start - delta, 180, Math.min(620, shellW - leftW - 320));
+      },
+      () => { layout.rightW = DEFAULTS.rightW; }
+    );
+
+    bindGrip(
+      $("#arGripProj"), "y",
+      () => $("#arSecProj").getBoundingClientRect().height,
+      (start, delta) => {
+        const leftH = leftPane.clientHeight || window.innerHeight || 720;
+        layout.projH = clamp(start + delta, 72, leftH - 144);
+      },
+      () => { layout.projH = DEFAULTS.projH; }
+    );
+
+    bindGrip(
+      $("#arGripThreads"), "y",
+      () => $("#arSecThreads").getBoundingClientRect().height,
+      (start, delta) => {
+        const leftH = leftPane.clientHeight || window.innerHeight || 720;
+        const projH = $("#arSecProj").getBoundingClientRect().height;
+        layout.threadH = clamp(start + delta, 72, leftH - projH - 72);
+      },
+      () => { layout.threadH = DEFAULTS.threadH; }
+    );
+
+    window.addEventListener("resize", applyLayout);
+    applyLayout();
+  }
+
+  setupSplitters();
   void bootstrap().catch(err => toast(err.message));
 })(window.PR);
