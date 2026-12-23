@@ -353,7 +353,7 @@ function register({ app, ipcMain, WebContentsView, session, trustedWindow, backe
             .trim();
           if (ua) guest.setUserAgent(ua);
         }
-        isolateSession(guest, url);
+        isolateSession(guest, url, false, { allowWrite: entry.webMode });
         function record(details) {
           const owner = [...entries.values()].find(e => e.contents?.id === details.webContentsId);
           if (!owner || owner.urls.size >= archive.maxFiles || details.method !== 'GET' || !webUrl(details.url)) return;

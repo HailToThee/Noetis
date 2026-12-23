@@ -174,6 +174,15 @@ test("isolateSession removes the same-origin lock, enables system proxy, and blo
   assert.equal(await check({ url: "data:text/html,hi", resourceType: "mainFrame", method: "GET" }), true);
   assert.equal(await check({ url: "javascript:alert(1)", resourceType: "mainFrame", method: "GET" }), true);
   assert.equal(await check({ url: "https://example.com/post", resourceType: "mainFrame", method: "POST" }), true);
+
+  // Interactive web browser mode allows POST/PUT/PATCH/DELETE to public hosts while still blocking loopback/private hosts
+  const writeSession = fakeSession("write");
+  writeSession.resolveHost = async host => ({ endpoints: [{ address: host === "private.example" ? "10.2.3.4" : "93.184.216.34" }] });
+  isolateSession(writeSession, "https://www.google.com/", false, { allowWrite: true });
+  const writeCheck = details => new Promise(resolve => writeSession.filters[0](details, result => resolve(result.cancel)));
+  assert.equal(await writeCheck({ url: "https://accounts.google.com/signin", resourceType: "xhr", method: "POST" }), false);
+  assert.equal(await writeCheck({ url: "http://127.0.0.1:8080/api/settings", resourceType: "xhr", method: "POST" }), true);
+  assert.equal(await writeCheck({ url: "https://private.example/login", resourceType: "xhr", method: "POST" }), true);
 });
 
 test("isolateSession caches host resolution and bypasses slow local DNS when routed via proxy", async () => {

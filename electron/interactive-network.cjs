@@ -30,7 +30,11 @@ function webUrl(value) {
   return null;
 }
 
-function isolateSession(session, source, offline = false) {
+function isolateSession(session, source, offline = false, options = {}) {
+  const allowWrite = !!(options && options.allowWrite) && !offline;
+  const allowedMethods = allowWrite
+    ? ['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE']
+    : ['GET', 'HEAD', 'OPTIONS'];
   // Keep Chromium's system proxy configuration (KDE/GNOME/macOS/Windows) for
   // public navigations without sharing cookies with the user's normal browser.
   if (typeof session.setProxy === 'function') {
@@ -93,7 +97,7 @@ function isolateSession(session, source, offline = false) {
       const isMain = details.resourceType === 'mainFrame';
       if (!isMain && /^(data:|blob:https:)/i.test(details.url)) return done({ cancel: false });
       const url = webUrl(details.url);
-      if (!url || !['GET', 'HEAD', 'OPTIONS'].includes(details.method)) {
+      if (!url || !allowedMethods.includes(details.method)) {
         return done({ cancel: true });
       }
       if (offline) {
