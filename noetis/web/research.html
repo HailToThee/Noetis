@@ -6,6 +6,7 @@
 <title>AutoResearch · Noetis</title>
 <script src="/web/js/common/desktop-bridge.js"></script>
 <link rel="icon" href="/web/favicon.svg">
+<link rel="stylesheet" href="/web/vendor/katex/katex.min.css">
 <link rel="stylesheet" href="/web/css/base.css">
 <link rel="stylesheet" href="/web/css/research.css">
 <script>try{var p=JSON.parse(localStorage.getItem("noetis-prefs")||"{}");document.documentElement.dataset.theme=p.theme==="warm"?"warm":(p.theme==="dark"||(p.theme!=="light"&&matchMedia("(prefers-color-scheme: dark)").matches))?"dark":"light"}catch(e){}</script>
@@ -140,9 +141,12 @@
 
 <div id="arToast" class="ar-toast" role="status" hidden></div>
 
+<script src="/web/vendor/katex/katex.min.js"></script>
+<script src="/web/vendor/markdown-it.js"></script>
 <script src="/web/js/common/i18n.js"></script>
 <script src="/web/js/common/util.js"></script>
 <script src="/web/js/common/reader-typography.js"></script>
+<script src="/web/js/common/markup.js"></script>
 <script src="/web/js/research.js"></script>
 </body>
 </html>
