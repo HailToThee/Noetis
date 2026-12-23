@@ -105,7 +105,8 @@ body.in-tabs-shell .ar-back { display: none; }
 .ar-msg.ai .ar-body pre { background: var(--surface-2); padding: 10px 12px; border-radius: 8px; overflow-x: auto; font-size: 12.5px; margin: .6em 0; }
 .ar-msg.ai .ar-body code { font-family: var(--mono); font-size: 0.9em; background: var(--surface-2); padding: 1px 4px; border-radius: 4px; }
 .ar-msg.ai .ar-body pre code { background: none; padding: 0; }
-.ar-msg.ai .ar-body table { border-collapse: collapse; width: 100%; margin: .7em 0; font-size: 13px; display: block; overflow-x: auto; }
+.ar-msg.ai .ar-body .tbl-wrap { overflow-x: auto; margin: .7em 0; }
+.ar-msg.ai .ar-body table { border-collapse: collapse; width: 100%; margin: 0; font-size: 13px; }
 .ar-msg.ai .ar-body th, .ar-msg.ai .ar-body td { border: 1px solid var(--rule); padding: 6px 9px; text-align: left; }
 .ar-msg.ai .ar-body th { background: var(--surface-2); font-weight: 600; }
 .ar-msg.ai.err .ar-body { border-color: var(--danger); color: var(--danger); }

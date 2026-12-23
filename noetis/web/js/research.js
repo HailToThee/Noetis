@@ -79,6 +79,7 @@
   }
 
   function renderMd(text) {
+    if (PR?.mdBlocks) return PR.mdBlocks(text || "", { cite: false, xref: false });
     if (PR?.md) return PR.md(text || "", { cite: false, xref: false });
     return esc(text || "").replace(/\n/g, "<br>");
   }
