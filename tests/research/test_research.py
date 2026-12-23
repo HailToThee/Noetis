@@ -130,6 +130,32 @@ class ResearchTests(unittest.TestCase):
         self.assertEqual(rw_perms["edit"], "allow")
         self.assertEqual(rw_perms["experiment_create_worktree"], "allow")
 
+    def test_research_api_projects_endpoint_returns_models_and_playbooks(self):
+        from noetis.server import research_api
+
+        class _FakeApp:
+            token = "tok123"
+
+        class _FakeHandler:
+            app = _FakeApp()
+            status = None
+            payload = None
+
+            def _json(self, code, obj):
+                self.status = code
+                self.payload = obj
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(config, "HOME", Path(tmp)):
+                h = _FakeHandler()
+                handled = research_api.handle_get(h, "/api/research/projects", "")
+                self.assertTrue(handled)
+                self.assertEqual(h.status, 200)
+                self.assertIsInstance(h.payload["models"], list)
+                self.assertIsInstance(h.payload["default_model"], str)
+                self.assertGreaterEqual(len(h.payload["playbooks"]), 4)
+                self.assertEqual(h.payload["token"], "tok123")
+
 
 if __name__ == "__main__":
     unittest.main()

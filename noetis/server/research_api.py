@@ -71,8 +71,9 @@ def handle_get(handler, path: str, query_raw: str) -> bool:
     app = handler.app
     if path == "/api/research/projects":
         cfg = config.load()
-        models = chat_models.listing(cfg)
-        default_id = (cfg.get("chat") or {}).get("model") or (models[0]["id"] if models else "")
+        listing = chat_models.listing(cfg)
+        models = listing.get("models") or []
+        default_id = listing.get("default") or (models[0]["id"] if models else "")
         handler._json(200, {
             "projects": store.list_projects(),
             "models": models,
