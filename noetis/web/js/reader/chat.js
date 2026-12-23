@@ -174,7 +174,10 @@
     const live = st.streaming && st.streaming.msg === m;
     const pinned = !!(m.id && (S.discussion?.entries || []).some((e) => e.source_msg_id === m.id));
     const styleName = m.answer_style_name || (m.answer_style !== "standard" && styles.name(m.answer_style));
-    return '<div class="cm ai' + (m.error ? " err" : "") + '" data-id="' + PR.esc(m.id || "") + '"><div class="who"><span class="av">' + PR.icon("sparkle", "sm") + "</span>" + PR.esc(m.model || "AI") +
+    const provInfo = { provider: m.provider, model_id: m.model_id, model: m.model, thread_model: thread()?.model };
+    const avIcon = PR.providerIcon ? PR.providerIcon(provInfo, st.models) : PR.icon("sparkle", "sm");
+    const avTitle = PR.providerLabel ? PR.providerLabel(provInfo, st.models) : "";
+    return '<div class="cm ai' + (m.error ? " err" : "") + '" data-id="' + PR.esc(m.id || "") + '"><div class="who"><span class="av"' + (avTitle ? ' title="' + PR.esc(avTitle) + '"' : "") + '>' + avIcon + "</span>" + PR.esc(m.model || "AI") +
       (styleName ? '<span class="cm-style">' + PR.esc(styleName) + "</span>" : "") + (live ? ' <span class="spin"></span>' : "") + "</div>" +
       '<div class="ch-tools-slot">' + toolStepsHtml(m.tool_steps, live) + "</div>" +
       '<div class="body">' + (m.error ? PR.esc(m.error) : m.content ? PR.chatSources.body(m) : '<p class="thinking"><i></i><i></i><i></i></p>') + "</div>" +
@@ -200,7 +203,7 @@
     const m = modelOf(st.model);
     const chips = st.refs.map(refChip).join("");
     const menu = st.menuOpen ? '<div class="ch-menu">' + st.models.map((x) => '<button data-c="model" data-m="' + PR.esc(x.id) + '" class="' + (x.id === st.model ? "on" : "") + '"' + (x.ready === false ? ' disabled title="' + PR.esc(x.hint) + '"' : "") + ">" +
-      "<b>" + PR.esc(x.label) + (x.id === st.model ? '<span class="ch-model-check">✓</span>' : '') + "</b><small>" + PR.esc(x.ready === false ? x.hint : [x.source, x.id === st.def ? PR.t("默认") : ""].filter(Boolean).join(" · ")) + "</small></button>").join("") +
+      "<b>" + (PR.providerIcon ? '<span class="ch-m-ico">' + PR.providerIcon(x, st.models) + "</span>" : "") + '<span class="ch-m-lbl">' + PR.esc(x.label) + "</span>" + (x.id === st.model ? '<span class="ch-model-check">✓</span>' : '') + "</b><small>" + PR.esc(x.ready === false ? x.hint : [x.source, x.id === st.def ? PR.t("默认") : ""].filter(Boolean).join(" · ")) + "</small></button>").join("") +
       PR.chatEffort.section(st, m) + '<hr><button data-c="manage">' + PR.icon("gear", "sm") + PR.t("管理模型…") + "</button></div>" : "";
     const imageStatus = st.imageError || (st.imageLoading ? PR.t("正在读取图片…") : "");
     const fileStatus = st.fileError || (st.fileLoading ? PR.t("正在读取文件…") : "");
@@ -216,7 +219,7 @@
       '<button class="ch-pill ch-agent' + (st.agentMode ? " on" : "") + '" type="button" data-c="agent" aria-pressed="' + (st.agentMode ? "true" : "false") + '" title="' + PR.esc(PR.t("开启后 AI 可调用内置浏览器与文献库工具执行多步调研")) + '"' + (st.streaming ? " disabled" : "") + '>' +
       '<span class="ch-agent-dot" aria-hidden="true"></span><span>AutoResearch</span></button></div>' +
       '<textarea id="chatInput" rows="1" aria-label="' + PR.t("提问，可粘贴图片") + '" placeholder="' + (st.images.length ? PR.t("补充问题，或直接发送图片…") : PR.t("输入问题，或粘贴截图…")) + '">' + PR.esc(st.draft) + "</textarea>" +
-      '<div class="ch-bar"><button class="ch-model" data-c="menu" title="' + PR.esc(m.label) + ' · ' + PR.t("换模型和思考强度") + '"' + (st.streaming ? ' disabled' : '') + '><span class="ch-model-name">' + PR.esc(m.label) + '</span>' + PR.chatEffort.suffix(st, m) + PR.icon("chevron", "sm") + "</button>" + styles.picker(st) + attach + menu +
+      '<div class="ch-bar"><button class="ch-model" data-c="menu" title="' + PR.esc(m.label) + ' · ' + PR.t("换模型和思考强度") + '"' + (st.streaming ? ' disabled' : '') + '>' + (PR.providerIcon ? '<span class="ch-m-ico">' + PR.providerIcon(m, st.models) + '</span>' : '') + '<span class="ch-model-name">' + PR.esc(m.label) + '</span>' + PR.chatEffort.suffix(st, m) + PR.icon("chevron", "sm") + "</button>" + styles.picker(st) + attach + menu +
       '<span class="grow"></span>' + PR.usageChip(st.limits, thread() && thread().messages, st.usageOpen) +
       (st.usageOpen ? PR.usagePop(st.limits, thread() && thread().messages) : "") + (st.streaming ? '<button class="ch-send stop" data-c="stop" title="' + PR.t("停止") + '">' + PR.icon("stop", "sm") + "</button>"
         : '<button class="ch-send" data-c="send" title="' + PR.t("发送（Enter）；换行用 Shift+Enter") + '">' + PR.icon("arrowUp", "sm") + "</button>") + "</div></div>";
@@ -277,7 +280,15 @@
     const sourceScope = only ? null : st.scope;
     const user = { role: "user", library_scope: sourceScope, content: text, anchor: c ? c.anchor : null, quote: c ? c.quote : "", page: c ? c.page : null, note: noteId || null, refs, answer_style: answerStyle, images, documents: documents.map(file => ({ name: file.name })),
       ...(c?.context ? { context: c.context } : {}), ...(c?.url ? { url: c.url } : {}), ...(c?.title ? { title: c.title } : {}) };
-    const msg = { role: "assistant", content: "", model: modelOf(modelId).label, answer_style: answerStyle };
+    const mObj = modelOf(modelId);
+    const msg = {
+      role: "assistant",
+      content: "",
+      model_id: modelId,
+      model: mObj.label,
+      provider: mObj.engine && mObj.engine !== "openai" ? mObj.engine : (mObj.preset || ""),
+      answer_style: answerStyle,
+    };
     t.messages.push(user, msg);
     const ctrl = new AbortController();
     st.streaming = { ctrl, msg };
@@ -308,6 +319,7 @@
           if (ev.sources) { msg.sources = ev.sources; msg.missing = ev.missing; }
           if (ev.documents) user.documents = ev.documents;
           if (ev.model) msg.model = ev.model;
+          if (ev.provider) msg.provider = ev.provider;
           if (ev.answer_style) msg.answer_style = t.answer_style = ev.answer_style;
           if (ev.answer_style_name) msg.answer_style_name = ev.answer_style_name;
           if (ev.tool) {

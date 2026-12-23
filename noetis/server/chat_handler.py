@@ -135,8 +135,10 @@ def handle(self, ws, body: dict):
         clear = bool(cap and not session)
         return stored_engine, (session if session else None), session_meta, clear
 
+    provider = engine if engine in engines.CLI_ENGINES else (m.get("preset") or "openai")
+
     try:
-        send({"model": model, "thread": tid, "answer_style": style,
+        send({"model": model, "provider": provider, "thread": tid, "answer_style": style,
               **({"answer_style_name": template["name"]} if template else {}),
               "documents": [{k: f[k] for k in ("name", "truncated")} for f in user["documents"]]})
         def seen(actual):
@@ -316,7 +318,8 @@ def handle(self, ws, body: dict):
         stored_engine, engine_session, session_meta, session_clear = stored_session_fields()
         msg = chat_store.append(ws, tid, user, "".join(pieces), m["id"], model, meter.snapshot(), sources=sources, missing=missing,
                                 engine=stored_engine, engine_session=engine_session,
-                                engine_session_meta=session_meta, engine_session_clear=session_clear)
+                                engine_session_meta=session_meta, engine_session_clear=session_clear,
+                                provider=provider)
         persisted = True
         send({"done": True, "id": msg["id"], "usage": msg.get("usage")})
     except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
@@ -326,7 +329,7 @@ def handle(self, ws, body: dict):
             chat_store.append(ws, tid, {**user, "note": None}, "".join(pieces) + "\n\n" + tr("（已停止）"), m["id"], model,
                               meter.snapshot(), sources=sources, missing=missing, engine=stored_engine,
                               engine_session=engine_session, engine_session_meta=session_meta,
-                              engine_session_clear=session_clear)
+                              engine_session_clear=session_clear, provider=provider)
     except engines.Cancelled:
         pass
     except Exception as e:  # noqa: BLE001

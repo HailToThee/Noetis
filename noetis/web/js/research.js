@@ -192,8 +192,12 @@
         return '<div class="ar-msg user"><div class="ar-bubble">' + esc(m.content) + '</div></div>';
       }
       const live = st.streaming && st.streaming.msg === m;
+      const provInfo = { provider: m.provider, model_id: m.model_id, model: m.model, thread_model: th?.model };
+      const avIcon = PR.providerIcon ? PR.providerIcon(provInfo, st.models) : "";
+      const avTitle = PR.providerLabel ? PR.providerLabel(provInfo, st.models) : "";
       return '<div class="ar-msg ai' + (m.error ? " err" : "") + '">' +
-        '<div class="ar-who"><span>' + esc(m.model || "AutoResearch") + '</span>' + (live ? "<span>…</span>" : "") + '</div>' +
+        '<div class="ar-who">' + (avIcon ? '<span class="ar-av" title="' + esc(avTitle) + '">' + avIcon + '</span>' : "") +
+        '<span>' + esc(m.model || "AutoResearch") + '</span>' + (live ? "<span>…</span>" : "") + '</div>' +
         '<div class="ar-tools-slot">' + renderToolSteps(m.tool_steps, live) + '</div>' +
         '<div class="ar-body">' + (m.error ? esc(m.error) : (m.content ? renderMd(m.content) : esc(PR.t("思考与调研中…")))) + '</div></div>';
     }).join("");
@@ -342,8 +346,17 @@
       th = { id: "", title: text.slice(0, 32), messages: [] };
       st.threads.unshift(th);
     }
+    const modelId = $("#arModel").value;
+    const selModel = st.models.find(x => x.id === modelId) || null;
     const userMsg = { role: "user", content: text, playbook: st.playbook };
-    const aiMsg = { role: "assistant", content: "", model: $("#arModel").selectedOptions[0]?.textContent || "AI", tool_steps: [] };
+    const aiMsg = {
+      role: "assistant",
+      content: "",
+      model_id: modelId,
+      model: $("#arModel").selectedOptions[0]?.textContent || "AI",
+      provider: selModel ? (selModel.engine && selModel.engine !== "openai" ? selModel.engine : (selModel.preset || "")) : "",
+      tool_steps: [],
+    };
     th.messages.push(userMsg, aiMsg);
     input.value = "";
     const ctrl = new AbortController();
@@ -379,6 +392,7 @@
           const ev = JSON.parse(line);
           if (ev.thread && !th.id) { th.id = ev.thread; st.threadId = ev.thread; }
           if (ev.model) aiMsg.model = ev.model;
+          if (ev.provider) aiMsg.provider = ev.provider;
           if (ev.tool) {
             const last = aiMsg.tool_steps[aiMsg.tool_steps.length - 1];
             if (last && last.name === ev.tool.name && last.status === "running" && ev.tool.status !== "running") {

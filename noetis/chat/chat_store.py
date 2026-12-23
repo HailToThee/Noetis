@@ -69,13 +69,18 @@ def open_thread_session(ws: Workspace, tid: str, engine: str, new_session) -> tu
 
 def append(ws: Workspace, tid: str, user: dict, answer: str, model_id: str, model_name: str, used: dict | None = None,
            *, sources=None, missing=None, engine: str | None = None, engine_session: str | None = None,
-           engine_session_meta: dict | None = None, engine_session_clear: bool = False) -> dict:
+           engine_session_meta: dict | None = None, engine_session_clear: bool = False,
+           provider: str | None = None) -> dict:
     """存一问一答；对话不存在就新建（标题取第一个问题）。回答页边笔记里的问题时，同时写成那条笔记的回复。"""
     stamp = now_iso()
     style = answer_styles.parse(user.get("answer_style"))
     msg = {"id": "m" + uuid4().hex, "role": "assistant", "content": answer, "at": stamp,
            "model": model_name, "anchor": user.get("anchor"), "quote": user.get("quote"), "page": user.get("page"),
            "note": user.get("note"), "answer_style": style}
+    if model_id:
+        msg["model_id"] = model_id
+    if provider:
+        msg["provider"] = provider
     if user.get("answer_style_name"):
         msg["answer_style_name"] = user["answer_style_name"]
     if sources is not None:

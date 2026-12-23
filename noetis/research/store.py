@@ -259,7 +259,8 @@ def new_thread_id() -> str:
 def append_message(pid: str, tid: str, user_msg: dict[str, Any], assistant_text: str,
                    model_id: str, model_label: str, *, tool_steps: list[dict] | None = None,
                    engine: str | None = None, engine_session: str | None = None,
-                   engine_session_meta: dict | None = None, engine_session_clear: bool = False) -> dict[str, Any]:
+                   engine_session_meta: dict | None = None, engine_session_clear: bool = False,
+                   provider: str | None = None) -> dict[str, Any]:
     pdir = project_dir(pid)
     stamp = now_iso()
     assistant = {
@@ -271,6 +272,8 @@ def append_message(pid: str, tid: str, user_msg: dict[str, Any], assistant_text:
         "tool_steps": list(tool_steps or []),
         "created": stamp,
     }
+    if provider:
+        assistant["provider"] = provider
     user_entry = {
         "id": "rm_" + secrets.token_hex(5),
         "role": "user",

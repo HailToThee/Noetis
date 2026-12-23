@@ -300,8 +300,10 @@ def _stream_chat(handler, pid: str, body: dict[str, Any]) -> None:
     repo_str = str(proj.get("repo_path") or "").strip()
     workdir = Path(repo_str) if (repo_str and Path(repo_str).is_dir()) else store.project_dir(pid)
 
+    provider = engine if engine in engines.CLI_ENGINES else (m.get("preset") or "openai")
+
     try:
-        send({"model": model_label, "thread": tid})
+        send({"model": model_label, "provider": provider, "thread": tid})
         prompt_text = _project_context_prompt(app, proj, playbook_id, text, past, followup=followup)
         fresh_prompt = _project_context_prompt(app, proj, playbook_id, text, past, followup=False)
 
@@ -358,6 +360,7 @@ def _stream_chat(handler, pid: str, body: dict[str, Any]) -> None:
             m["id"], model_label, tool_steps=tool_steps,
             engine=stored_engine, engine_session=session or None,
             engine_session_meta=smeta, engine_session_clear=bool(cap and not session),
+            provider=provider,
         )
         send({"done": True, "id": msg["id"], "tree": runner.build_tree(pid)})
     except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
