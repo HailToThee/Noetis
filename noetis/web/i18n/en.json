@@ -2307,5 +2307,8 @@
   "论文复现": "Reproduce Paper",
   "消融实验": "Design Ablation",
   "实验对比与分析": "Compare Runs",
+  "研究模式": "Research Mode",
+  "通用模式": "General Mode",
+  "暂无项目，点击 + 新建": "No projects yet. Click + to create one.",
   "发送": "Send"
 }

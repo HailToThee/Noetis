@@ -22,8 +22,10 @@
     playbook: "",
     streaming: null,
     pollTimer: null,
-    editingProject: false,
+    editingProjectId: "",
   };
+
+  const GEAR_SVG = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM16.5 10l1.5 1-1.3 2.3-1.8-.3-.8 1.3.7 1.7-2 1.1-1.2-1.4h-3.2L7.2 17l-2-1.1.7-1.7-.8-1.3-1.8.3L2 11l1.5-1L2 9l1.3-2.3 1.8.3.8-1.3-.7-1.7 2-1.1 1.2 1.4h3.2L12.8 3l2 1.1-.7 1.7.8 1.3 1.8-.3L18 9z"/></svg>';
 
   function toast(msg) {
     const el = $("#arToast");
@@ -101,25 +103,28 @@
   function renderProjects() {
     const box = $("#arProjectList");
     if (!st.projects.length) {
-      box.innerHTML = '<div class="ar-item"><span class="sub">' + esc(PR.t("暂无项目，点击右上角新建")) + '</span></div>';
+      box.innerHTML = '<div class="ar-item"><span class="sub">' + esc(PR.t("暂无项目，点击 + 新建")) + '</span></div>';
     } else {
-      box.innerHTML = st.projects.map(p =>
-        `<button type="button" class="ar-item${p.id === st.projectId ? " on" : ""}" data-proj="${esc(p.id)}">` +
-        `<span class="t" title="${esc(p.name)}">${esc(p.name)}</span>` +
-        `<span class="sub">${p.run_count || 0}</span></button>`
-      ).join("");
+      const cfgLabel = esc(PR.t("项目配置"));
+      box.innerHTML = st.projects.map(p => {
+        const tip = [p.name, p.repo_path, p.ssh_host ? "SSH: " + p.ssh_host : ""].filter(Boolean).join(" · ");
+        return '<div class="ar-item' + (p.id === st.projectId ? " on" : "") + '" data-proj="' + esc(p.id) + '">' +
+          '<span class="t" title="' + esc(tip) + '">' + esc(p.name) + '</span>' +
+          '<span class="tail"><span class="sub">' + (p.run_count || 0) + '</span>' +
+          '<button type="button" class="gear" data-edit-proj="' + esc(p.id) + '" title="' + cfgLabel + '" aria-label="' + cfgLabel + '">' + GEAR_SVG + '</button>' +
+          '</span></div>';
+      }).join("");
     }
     const metaEl = $("#arProjectMeta");
-    const editBtn = $("#arEditProjectBtn");
-    if (st.project) {
-      const parts = [st.project.name];
-      if (st.project.repo_path) parts.push(st.project.repo_path);
-      if (st.project.ssh_host) parts.push("SSH: " + st.project.ssh_host);
-      metaEl.textContent = parts.join(" · ");
-      editBtn.hidden = false;
-    } else {
-      metaEl.textContent = "";
-      editBtn.hidden = true;
+    if (metaEl) {
+      if (st.project) {
+        const parts = [st.project.name];
+        if (st.project.repo_path) parts.push(st.project.repo_path);
+        if (st.project.ssh_host) parts.push("SSH: " + st.project.ssh_host);
+        metaEl.textContent = parts.join(" · ");
+      } else {
+        metaEl.textContent = "";
+      }
     }
   }
 
@@ -165,19 +170,12 @@
   }
 
   function renderPlaybooks() {
-    const box = $("#arPlaybooks");
-    box.innerHTML = st.playbooks.map(pb =>
-      `<button type="button" class="ar-pb${st.playbook === pb.id ? " on" : ""}" data-pb="${esc(pb.id)}">${esc(pb.title)}</button>`
-    ).join("");
-    const activeBox = $("#arActivePlaybook");
-    const found = st.playbooks.find(p => p.id === st.playbook);
-    if (found) {
-      activeBox.hidden = false;
-      activeBox.innerHTML = `<span>Playbook: <strong>${esc(found.title)}</strong></span><button type="button" class="btn sm" id="arClearPb">×</button>`;
-    } else {
-      activeBox.hidden = true;
-      activeBox.innerHTML = "";
-    }
+    const sel = $("#arPlaybook");
+    if (!sel) return;
+    sel.innerHTML = '<option value="">' + esc(PR.t("通用模式")) + '</option>' +
+      st.playbooks.map(pb => '<option value="' + esc(pb.id) + '">' + esc(PR.t(pb.title)) + '</option>').join("");
+    sel.value = st.playbook || "";
+    sel.classList.toggle("on", !!st.playbook);
   }
 
   function renderMessages() {
@@ -412,21 +410,29 @@
     }
   }
 
-  function openProjectDialog(editing) {
-    st.editingProject = !!editing;
+  function openProjectDialog(editing, targetProj = null) {
+    const p = editing ? (targetProj || st.project) : null;
+    st.editingProjectId = editing && p ? p.id : "";
     const dlg = $("#arProjectDialog");
-    const p = editing ? st.project : null;
     $("#arProjectDialogTitle").textContent = editing ? PR.t("项目配置") : PR.t("新建研究项目");
     $("#arProjName").value = p?.name || "";
     $("#arProjDesc").value = p?.description || "";
     $("#arProjRepo").value = p?.repo_path || "";
     $("#arProjSsh").value = p?.ssh_host || "";
     $("#arProjSshDir").value = p?.ssh_remote_dir || "";
-    $("#arDeleteProjectBtn").hidden = !editing;
+    $("#arDeleteProjectBtn").hidden = !st.editingProjectId;
     dlg.showModal();
   }
 
   document.addEventListener("click", async (e) => {
+    const editProjBtn = e.target.closest("[data-edit-proj]");
+    if (editProjBtn) {
+      e.stopPropagation();
+      const pid = editProjBtn.dataset.editProj;
+      const target = st.projects.find(p => p.id === pid) || (st.project?.id === pid ? st.project : null);
+      if (target) openProjectDialog(true, target);
+      return;
+    }
     const projBtn = e.target.closest("[data-proj]");
     if (projBtn) {
       st.projectId = projBtn.dataset.proj;
@@ -456,18 +462,6 @@
       await loadRunDetail(st.selectedRunId);
       return;
     }
-    const pbBtn = e.target.closest("[data-pb]");
-    if (pbBtn) {
-      st.playbook = st.playbook === pbBtn.dataset.pb ? "" : pbBtn.dataset.pb;
-      renderPlaybooks();
-      $("#arInput").focus();
-      return;
-    }
-    if (e.target.closest("#arClearPb")) {
-      st.playbook = "";
-      renderPlaybooks();
-      return;
-    }
     const tabBtn = e.target.closest("[data-ar-tab]");
     if (tabBtn) {
       st.activeTab = tabBtn.dataset.arTab;
@@ -480,8 +474,13 @@
     }
   });
 
+  $("#arPlaybook")?.addEventListener("change", (e) => {
+    st.playbook = e.target.value || "";
+    e.target.classList.toggle("on", !!st.playbook);
+    $("#arInput")?.focus();
+  });
+
   $("#arNewProjectBtn").onclick = () => openProjectDialog(false);
-  $("#arEditProjectBtn").onclick = () => openProjectDialog(true);
   $("#arNewThreadBtn").onclick = () => {
     if (st.streaming) return;
     st.threadId = "";
@@ -507,8 +506,8 @@
       ssh_remote_dir: $("#arProjSshDir").value.trim(),
     };
     try {
-      if (st.editingProject && st.projectId) {
-        await api(`/api/research/projects/${st.projectId}/update`, { method: "POST", body: payload });
+      if (st.editingProjectId) {
+        await api(`/api/research/projects/${st.editingProjectId}/update`, { method: "POST", body: payload });
       } else {
         const res = await api("/api/research/projects", { method: "POST", body: payload });
         st.projectId = res.project.id;
@@ -524,13 +523,17 @@
   });
 
   $("#arDeleteProjectBtn").onclick = async () => {
-    if (!st.projectId) return;
-    await api(`/api/research/projects/${st.projectId}/delete`, { method: "POST", body: {} });
+    const targetId = st.editingProjectId || st.projectId;
+    if (!targetId) return;
+    await api(`/api/research/projects/${targetId}/delete`, { method: "POST", body: {} });
     $("#arProjectDialog").close();
     const list = await api("/api/research/projects");
     st.projects = list.projects || [];
-    st.projectId = st.projects[0]?.id || "";
-    st.threadId = "";
+    if (st.projectId === targetId) {
+      st.projectId = st.projects[0]?.id || "";
+      st.threadId = "";
+    }
+    st.editingProjectId = "";
     await refreshProject();
   };
 

@@ -20,9 +20,6 @@
     <span>AutoResearch</span>
   </div>
   <span class="ar-proj-meta" id="arProjectMeta"></span>
-  <span class="grow"></span>
-  <button class="btn sm" id="arEditProjectBtn" type="button" hidden>项目配置</button>
-  <button class="btn sm accent" id="arNewProjectBtn" type="button">+ 新建研究项目</button>
 </header>
 
 <div class="ar-shell">
@@ -30,6 +27,7 @@
     <section class="ar-sec">
       <div class="ar-sec-head">
         <h3>研究项目</h3>
+        <button class="btn sm" id="arNewProjectBtn" type="button" title="新建研究项目">+</button>
       </div>
       <div class="ar-list" id="arProjectList"></div>
     </section>
@@ -52,13 +50,12 @@
   </aside>
 
   <main class="ar-center">
-    <div class="ar-playbooks" id="arPlaybooks"></div>
     <div class="ar-messages" id="arMessages"></div>
     <div class="ar-composer">
-      <div class="ar-composer-top" id="arActivePlaybook" hidden></div>
       <textarea id="arInput" rows="2" placeholder="输入科研目标、文献调研问题、论文复现或消融实验指令…"></textarea>
       <div class="ar-composer-bar">
         <select id="arModel" class="input ar-model" aria-label="模型"></select>
+        <select id="arPlaybook" class="input ar-playbook" aria-label="研究模式"></select>
         <span class="ar-status-pill" id="arBrowserPill"></span>
         <span class="grow"></span>
         <button class="btn sm accent" id="arSendBtn" type="button">发送</button>
