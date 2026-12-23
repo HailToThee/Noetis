@@ -202,7 +202,11 @@
 
   /* 侧栏宽度：右边缘拖动，记在本机 */
   const lib = PR.$(".lib");
-  const setW = (w) => lib.style.setProperty("--side-w", Math.max(180, Math.min(420, w)) + "px");
+  let curSideW = 248;
+  const setW = (w) => {
+    curSideW = Math.max(180, Math.min(420, Math.round(Number(w) || 248)));
+    lib.style.setProperty("--side-w", curSideW + "px");
+  };
   setW(PR.ls.get("noetis-side-w", 248));
   const grip = PR.el("div", { class: "side-grip", title: PR.t("拖动调整侧栏宽度（双击恢复）") });
   lib.appendChild(grip);
@@ -210,10 +214,44 @@
     e.preventDefault();
     document.body.classList.add("resizing");
     const move = (ev) => setW(ev.clientX);
-    const up = () => { document.removeEventListener("mousemove", move); document.removeEventListener("mouseup", up); document.body.classList.remove("resizing"); PR.ls.set("noetis-side-w", parseInt(lib.style.getPropertyValue("--side-w"), 10)); };
+    const up = () => { document.removeEventListener("mousemove", move); document.removeEventListener("mouseup", up); document.body.classList.remove("resizing"); PR.ls.set("noetis-side-w", curSideW); };
     document.addEventListener("mousemove", move); document.addEventListener("mouseup", up);
   });
   grip.addEventListener("dblclick", () => { setW(248); PR.ls.set("noetis-side-w", 248); });
+
+  /* 详情栏宽度：左边缘拖动，记在本机 */
+  let curDetailW = 400;
+  const setDetailW = (w) => {
+    const maxW = Math.max(320, Math.min(720, (window.innerWidth || 1280) - curSideW - 340));
+    curDetailW = Math.max(280, Math.min(maxW, Math.round(Number(w) || 400)));
+    lib.style.setProperty("--detail-w", curDetailW + "px");
+  };
+  setDetailW(PR.ls.get("noetis-detail-w", 400));
+  const detailGrip = PR.el("div", { class: "detail-grip", title: PR.t("拖动调整面板宽度（双击恢复）") });
+  lib.appendChild(detailGrip);
+  detailGrip.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    if (detailGrip.setPointerCapture) {
+      try { detailGrip.setPointerCapture(e.pointerId); } catch {}
+    }
+    const startX = e.clientX;
+    const startW = curDetailW;
+    document.body.classList.add("resizing-detail");
+    const move = (ev) => setDetailW(startW + startX - ev.clientX);
+    const up = () => {
+      window.removeEventListener?.("pointermove", move);
+      window.removeEventListener?.("pointerup", up);
+      window.removeEventListener?.("pointercancel", up);
+      document.body.classList.remove("resizing-detail");
+      PR.ls.set("noetis-detail-w", curDetailW);
+    };
+    window.addEventListener?.("pointermove", move);
+    window.addEventListener?.("pointerup", up);
+    window.addEventListener?.("pointercancel", up);
+  });
+  detailGrip.addEventListener("dblclick", () => { setDetailW(400); PR.ls.set("noetis-detail-w", 400); });
+  window.addEventListener?.("resize", () => setDetailW(curDetailW));
 
   /* 拖拽：支持（1）鼠标上下拖动文件夹排序及拖入顶层文件夹成为二级子文件夹；（2）把论文拖进文件夹或状态 */
   let dragId = null, dragCat = null;

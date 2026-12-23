@@ -9,7 +9,11 @@
   const saved = PR.ls.get(key, null);
   if (saved) Object.assign(state, saved);
   state.open = false;
-  state.width = Math.max(320, Math.min(560, Number(state.width) || 380));
+  const clampWidth = (w) => {
+    const maxW = Math.max(560, Math.min(840, Math.floor((window.innerWidth || 1280) * 0.65)));
+    return Math.max(280, Math.min(maxW, Math.round(Number(w) || 380)));
+  };
+  state.width = clampWidth(state.width);
   const tstate = PR.ls.get(tkey, null);
   if (tstate) Object.assign(state, tstate);
   if (state.auto == null) state.auto = true;
@@ -343,14 +347,55 @@
   root().addEventListener("keydown", (event) => {
     if (event.target.matches("[data-tp-source]") && (event.ctrlKey || event.metaKey) && event.key === "Enter") { event.preventDefault(); translate(event.target.value, state.page); }
   });
+  function applyWidth() {
+    const box = root();
+    if (!box) return;
+    state.width = clampWidth(state.width);
+    box.style.width = state.width + "px";
+    document.documentElement.style.setProperty("--inspector-w", state.width + "px");
+    PR.pdfNotes?.refreshLayout?.();
+  }
   const grip = root().querySelector(".inspector-grip");
-  grip?.addEventListener("pointerdown", (e) => {
-    e.preventDefault(); grip.setPointerCapture(e.pointerId);
-    const start = e.clientX, width = state.width;
-    const move = (ev) => { state.width = Math.max(320, Math.min(560, width + start - ev.clientX)); render(); };
-    const up = () => { grip.removeEventListener("pointermove", move); grip.removeEventListener("pointerup", up); PR.ls.set(key, state); };
-    grip.addEventListener("pointermove", move); grip.addEventListener("pointerup", up);
-  });
+  if (grip) {
+    grip.title = PR.t("拖动调整面板宽度（双击恢复）");
+    grip.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      if (grip.setPointerCapture) {
+        try { grip.setPointerCapture(e.pointerId); } catch {}
+      }
+      const start = e.clientX, width = state.width;
+      document.body.classList.add("inspector-resizing");
+      PR.syncWebBounds?.();
+      const move = (ev) => {
+        state.width = clampWidth(width + start - ev.clientX);
+        applyWidth();
+      };
+      const finish = () => {
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", finish);
+        window.removeEventListener("pointercancel", finish);
+        window.removeEventListener("blur", finish);
+        document.body.classList.remove("inspector-resizing");
+        PR.ls.set(key, state);
+        PR.syncWebBounds?.();
+      };
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", finish);
+      window.addEventListener("pointercancel", finish);
+      window.addEventListener("blur", finish);
+    });
+    grip.addEventListener("dblclick", () => {
+      state.width = 380;
+      applyWidth();
+      PR.ls.set(key, state);
+      PR.syncWebBounds?.();
+    });
+    window.addEventListener("resize", () => {
+      applyWidth();
+      PR.syncWebBounds?.();
+    });
+  }
   PR.$("#pdfInspector [data-pane='info']").innerHTML = infoHtml();
   infoKind = isWeb() ? "web" : "pdf";
   PR.refreshInspectorInfo = () => { const host = PR.$("#pdfInspector [data-pane='info']"); if (host) refreshInfo(); };

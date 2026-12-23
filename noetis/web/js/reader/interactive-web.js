@@ -30,7 +30,7 @@
 
   function overlayOpen() {
     if (document.querySelector('.dialog-backdrop.open, dialog[open], #translationApiDlg.open, #settings.open, #drawer.open, #scrim.open, #popover.open, #orderMenu.open, #selbar.open, #blockbar.open, #pdfNoteEditor.open, #pdfMarkMenu.open, .menu.open, #chatTemplateDialog[open], #chatSources[open], #importDlg.open, #confirmDlg.open')) return true;
-    return body.classList.contains('drawer-open');
+    return body.classList.contains('drawer-open') || body.classList.contains('inspector-resizing');
   }
 
   PR.inlineWebBounds = () => {
