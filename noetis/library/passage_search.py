@@ -59,6 +59,8 @@ def _extract_version(ws):
 def passages(ws):
     paper = ws.load("paper") or {}
     meta = paper.get("meta") or {}
+    if meta.get("web_browser"):
+        return
     title = meta.get("display_title") or meta.get("title_zh") or meta.get("title_en") or ws.id
     blocks = paper.get("blocks") or []
     pages = []

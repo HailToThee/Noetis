@@ -388,6 +388,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._import_result(ws, fresh, q.get("translate", "1") == "1", q.get("scope"),
                                        read=q.get("read") == "1", model=q.get("model", ""), target=q.get("target", ""),
                                        translation_extra=q.get("translation_extra", ""), category=q.get("category", "") if q.get("babeldoc") != "1" else "")
+        if path == "/api/browser":
+            ws = lib.ensure_builtin_browser()
+            return self._json(200, {"id": ws.id, "url": f"/read/{ws.id}"})
         if path in ("/api/import-url", "/api/import-arxiv"):
             body = json.loads(self._body() or b"{}")
             kind = body.get("kind", "auto")

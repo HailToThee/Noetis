@@ -96,6 +96,9 @@ class Library:
         items = []
         for ws in self.all():
             try:
+                paper = ws.load("paper") or {}
+                if (paper.get("meta") or {}).get("web_browser"):
+                    continue
                 items.append(self.summary(ws))
             except DataReadError as e:
                 # Keep the entry visible without treating unreadable notes as
@@ -303,6 +306,39 @@ class Library:
         except (OSError, ValueError):
             log.exception("生成网页封面失败 %s", ws.id)
         return ws, True
+
+    def ensure_builtin_browser(self, url: str = "https://www.google.com") -> Workspace:
+        """创建或复用内置浏览器工作区（不显示在文献库列表中），默认打开 Google。"""
+        from ..weblog import snapshot
+        target = (url or "https://www.google.com").strip()
+        snapshot.public_url(target)
+        digest = sha256_bytes(b"builtin:browser")
+        pid = digest[:12]
+        existing = self.ws(pid)
+        if existing and (existing.load("paper") or {}).get("meta", {}).get("source_type") == "web":
+            return existing
+        host = urlparse(target).hostname or "www.google.com"
+        title = "Google" if host in ("www.google.com", "google.com") else host
+        ws = Workspace(self.root / pid)
+        ws.root.mkdir(parents=True, exist_ok=True)
+        with dir_lock(ws.root):
+            if ws.paper_path.exists():
+                return ws
+            (ws.root / "source.html").write_text(snapshot.placeholder_html(target, title), encoding="utf-8")
+            write_json_atomic(ws.discussion_path, empty_discussion())
+            write_json_atomic(ws.reader_path, empty_reader())
+            write_json_atomic(ws.item_path, {"added": now_iso(), "tags": [], "status": "unread", "starred": False})
+            meta = {
+                "title_en": title, "url": target, "source": target, "live_url": target,
+                "source_type": "web", "venue": host, "web_placeholder": True, "web_browser": True,
+                "page_count": 0, "pages": [], "source_sha256": digest,
+            }
+            paper = {
+                "schema": SCHEMA, "meta": meta, "blocks": [], "glossary": [], "references": [],
+                "translation": {"done_pages": [], "en_pages": [], "gaps_checked": True},
+            }
+            write_json_atomic(ws.paper_path, paper)
+        return ws
 
     def fetch(self, ref: str) -> tuple[bytes, str, dict]:
         """链接、arXiv 编号、DOI、标题 → (PDF, 文件名, 元数据)。见 sources.py。"""

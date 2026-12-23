@@ -2233,5 +2233,7 @@
   "无法获取网页正文，或网页过大。": "Could not fetch the page text, or the page is too large.",
   "这个链接不是 HTML 网页。": "This link is not an HTML page.",
   "网页没有正文。": "The page has no body content.",
-  "没有找到足够的博客正文；网页可能需要登录或无法在浏览器中加载。": "Not enough article text was found; the page may require a login or cannot be loaded in the browser."
+  "没有找到足够的博客正文；网页可能需要登录或无法在浏览器中加载。": "Not enough article text was found; the page may require a login or cannot be loaded in the browser.",
+  "内置浏览器": "Built-in Browser",
+  "无法打开内置浏览器": "Could not open built-in browser"
 }

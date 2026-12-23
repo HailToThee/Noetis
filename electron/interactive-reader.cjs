@@ -331,7 +331,8 @@ function register({ app, ipcMain, WebContentsView, session, trustedWindow, backe
       if (entries.get(id) !== entry) return entry;
       entry.hasArchive = !!index;
       entry.offline = !!index && mode !== 'online';
-      let guest = guestSessions.get(url.origin);
+      const sessionKey = entry.webMode ? 'web' : url.origin;
+      let guest = guestSessions.get(sessionKey);
       if (entry.offline) {
         guest = session.fromPartition('noetis-local-' + randomUUID());
         entry.offlineSession = guest;
@@ -340,8 +341,18 @@ function register({ app, ipcMain, WebContentsView, session, trustedWindow, backe
           if (!entry.missing) { entry.missing = true; send(entry); }
         });
       } else if (!guest) {
-        const key = createHash('sha256').update(url.origin).digest('hex');
-        guest = session.fromPartition(`persist:noetis-interactive-${key}`);
+        const partition = entry.webMode
+          ? 'persist:noetis-web'
+          : `persist:noetis-interactive-${createHash('sha256').update(url.origin).digest('hex')}`;
+        guest = session.fromPartition(partition);
+        if (entry.webMode && typeof guest.getUserAgent === 'function' && typeof guest.setUserAgent === 'function') {
+          const ua = String(guest.getUserAgent() || '')
+            .replace(/\s+Electron\/[^\s]+/g, '')
+            .replace(/\s+Noetis\/[^\s]+/g, '')
+            .replace(/\s{2,}/g, ' ')
+            .trim();
+          if (ua) guest.setUserAgent(ua);
+        }
         isolateSession(guest, url);
         function record(details) {
           const owner = [...entries.values()].find(e => e.contents?.id === details.webContentsId);
@@ -350,7 +361,7 @@ function register({ app, ipcMain, WebContentsView, session, trustedWindow, backe
         }
         guest.webRequest.onResponseStarted(record);
         guest.webRequest.onBeforeRedirect(record);
-        guestSessions.set(url.origin, guest);
+        guestSessions.set(sessionKey, guest);
       }
       const preloadList = typeof guest.getPreloadScripts === 'function' ? guest.getPreloadScripts() : [];
       if (typeof guest.registerPreloadScript === 'function' &&
