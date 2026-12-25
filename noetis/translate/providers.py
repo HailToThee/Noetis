@@ -87,7 +87,7 @@ def direction(text: str, from_lang: str, to_lang: str) -> tuple[str, str]:
 
 
 def _open(url: str, data=None, headers: dict | None = None, timeout: float = DEFAULT_TIMEOUT) -> bytes:
-    request = Request(url, data=data, headers={"User-Agent": "Noetis", **(headers or {})})
+    request = Request(url, data=data, headers={"User-Agent": "Noetis", "Connection": "keep-alive", **(headers or {})})
     try:
         with http.urlopen(request, timeout=timeout) as response:
             return response.read()
@@ -271,6 +271,15 @@ def _ollama_stream(text: str, o: dict, source: str, target: str,
             "top_p": 0.8,
             "max_tokens": max(256, min(4096, len(text) * 3)),
         }
+        low_base, low_model = base.lower(), model.lower()
+        if "groq.com" in low_base:
+            if "qwen3" in low_model:
+                payload["reasoning_effort"] = "none"
+            elif "gpt-oss" in low_model:
+                payload["reasoning_effort"] = "low"
+        elif "siliconflow." in low_base:
+            if any(tag in low_model for tag in ("qwen3", "glm-5", "ling", "deepseek-v4")):
+                payload["enable_thinking"] = False
     else:
         endpoint = base if base.endswith("/api/chat") else (base + "/api/chat")
         payload = {
@@ -289,7 +298,7 @@ def _ollama_stream(text: str, o: dict, source: str, target: str,
 
     api_key = str(o.get("api_key") or "").strip()
     direct = str(o.get("no_proxy") or "").strip().lower() in ("1", "true", "yes", "on")
-    req_headers = {"User-Agent": "Noetis", "Content-Type": "application/json"}
+    req_headers = {"User-Agent": "Noetis", "Content-Type": "application/json", "Connection": "keep-alive"}
     if api_key:
         req_headers["Authorization"] = f"Bearer {api_key}"
     request = Request(

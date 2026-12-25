@@ -230,6 +230,37 @@ class SelectionTranslateStreamTests(unittest.TestCase):
         self.assertTrue(captured["direct"])
         self.assertEqual("".join(chunks), "直连流式")
 
+    def test_groq_qwen3_sets_reasoning_effort_none_and_keep_alive(self):
+        captured = {}
+
+        def fake_urlopen(req, timeout=None):
+            captured["url"] = req.full_url
+            captured["conn"] = req.get_header("Connection")
+            captured["body"] = json.loads(req.data.decode("utf-8"))
+            lines = [
+                b'data: {"choices":[{"delta":{"content":"\xe7\xa7\x92\xe5\x87\xba"}}]}\n',
+                b"data: [DONE]\n",
+            ]
+            return _FakeResponse(lines, content_type="text/event-stream")
+
+        with patch("noetis.server.http.urlopen", side_effect=fake_urlopen):
+            chunks = list(providers.translate_stream(
+                "Fast",
+                {
+                    "provider": "ollama",
+                    "ollama": {
+                        "url": "https://api.groq.com/openai/v1",
+                        "model": "qwen/qwen3.8-27b",
+                        "api_key": "gsk_test",
+                    },
+                },
+                "en", "zh",
+            ))
+
+        self.assertEqual(captured["conn"], "keep-alive")
+        self.assertEqual(captured["body"].get("reasoning_effort"), "none")
+        self.assertEqual("".join(chunks), "秒出")
+
 
 if __name__ == "__main__":
     unittest.main()

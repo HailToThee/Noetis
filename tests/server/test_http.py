@@ -244,3 +244,55 @@ class KdeProxyTest(unittest.TestCase):
             self.assertEqual(http.urlopen("https://ignored.example/", timeout=5), "direct")
             self.assertEqual(http.urlopen("http://127.0.0.1:8765/", timeout=5), "direct")
             self.assertEqual(direct_open.call_count, 2)
+
+
+class KeepAlivePoolTest(unittest.TestCase):
+    def setUp(self):
+        http._clear_pool()
+
+    def tearDown(self):
+        http._clear_pool()
+
+    def test_keep_alive_reuses_same_socket_across_chunked_sse_requests(self):
+        client_ports = []
+
+        class SSEHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                if length:
+                    self.rfile.read(length)
+                client_ports.append(self.client_address[1])
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Connection", "keep-alive")
+                self.end_headers()
+                for chunk in (b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n', b"data: [DONE]\n\n"):
+                    self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), SSEHandler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        url = f"http://127.0.0.1:{srv.server_port}/v1/chat/completions"
+
+        for _ in range(2):
+            req = urllib.request.Request(
+                url,
+                data=b"{}",
+                headers={"Content-Type": "application/json", "Connection": "keep-alive"},
+            )
+            with http.urlopen(req, timeout=5, direct=True) as resp:
+                for raw in resp:
+                    if b"[DONE]" in raw:
+                        break  # Exit before consuming trailing chunked 0\r\n\r\n
+
+        self.assertEqual(len(client_ports), 2)
+        self.assertEqual(client_ports[0], client_ports[1])

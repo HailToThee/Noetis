@@ -2,14 +2,19 @@
 from __future__ import annotations
 
 import ast
+import base64
 import fnmatch
+import http.client
+import io
 import os
 import re
 import shutil
 import ssl
 import subprocess
 import sys
+import threading
 import time
+import urllib.error
 import urllib.request
 from functools import lru_cache
 from urllib.parse import urlparse
@@ -280,10 +285,243 @@ def _target_host(url) -> str | None:
     return urlparse(raw).hostname
 
 
+_POOL_LOCK = threading.Lock()
+_POOL: dict[tuple, list[tuple[http.client.HTTPConnection, float]]] = {}
+_POOL_MAX_PER_KEY = 4
+_POOL_IDLE_TTL = 45.0
+
+
+def _clear_pool() -> None:
+    with _POOL_LOCK:
+        items = [conn for bucket in _POOL.values() for conn, _ in bucket]
+        _POOL.clear()
+    for conn in items:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _pool_get(key: tuple) -> http.client.HTTPConnection | None:
+    now = time.monotonic()
+    stale: list[http.client.HTTPConnection] = []
+    chosen = None
+    with _POOL_LOCK:
+        bucket = _POOL.get(key)
+        while bucket:
+            conn, ts = bucket.pop()
+            if now - ts < _POOL_IDLE_TTL and conn.sock is not None:
+                chosen = conn
+                break
+            stale.append(conn)
+        if bucket is not None and not bucket:
+            _POOL.pop(key, None)
+    for conn in stale:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+    return chosen
+
+
+def _pool_put(key: tuple, conn: http.client.HTTPConnection) -> None:
+    if conn.sock is None:
+        return
+    overflow = None
+    with _POOL_LOCK:
+        bucket = _POOL.setdefault(key, [])
+        if len(bucket) >= _POOL_MAX_PER_KEY:
+            overflow, _ = bucket.pop(0)
+        bucket.append((conn, time.monotonic()))
+    if overflow is not None:
+        try:
+            overflow.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+class _PooledResponse:
+    """File-like HTTPResponse wrapper that returns healthy keep-alive sockets to _POOL."""
+
+    def __init__(self, key: tuple, conn: http.client.HTTPConnection, resp: http.client.HTTPResponse):
+        self._key = key
+        self._conn = conn
+        self._resp = resp
+        self.status = resp.status
+        self.headers = resp.headers
+        self._closed = False
+
+    def read(self, amt: int | None = None) -> bytes:
+        return self._resp.read(amt)
+
+    def readline(self, limit: int = -1) -> bytes:
+        return self._resp.readline(limit)
+
+    def __iter__(self):
+        while True:
+            line = self._resp.readline()
+            if not line:
+                break
+            yield line
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        reuse = False
+        try:
+            if not self._resp.will_close and self._conn.sock is not None:
+                if not self._resp.isclosed():
+                    # Drain tiny trailing chunked terminator (e.g. "0\r\n\r\n" right after SSE [DONE])
+                    # without blocking if caller aborted mid-stream.
+                    old_timeout = self._conn.sock.gettimeout()
+                    try:
+                        self._conn.sock.settimeout(0.05)
+                        self._resp.read(256)
+                    except OSError:
+                        pass
+                    finally:
+                        if self._conn.sock is not None:
+                            try:
+                                self._conn.sock.settimeout(old_timeout)
+                            except OSError:
+                                pass
+                reuse = self._resp.isclosed() and not self._resp.will_close and self._conn.sock is not None
+        except Exception:  # noqa: BLE001
+            reuse = False
+        if reuse:
+            _pool_put(self._key, self._conn)
+        else:
+            try:
+                self._conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+        return False
+
+
+def _resolve_proxy_for_pool(scheme: str, host: str, direct: bool) -> str | None:
+    if direct or not host:
+        return None
+    env_proxies = urllib.request.getproxies()
+    if env_proxies.get("http") or env_proxies.get("https"):
+        no_raw = env_proxies.get("no") or ""
+        ignore = [item.strip() for item in no_raw.split(",") if item.strip()]
+        if _host_ignored(host, ignore) or urllib.request.proxy_bypass(host):
+            return None
+        return env_proxies.get(scheme) or env_proxies.get("https") or env_proxies.get("http")
+    desktop, ignore = _gnome_proxies()
+    if not desktop:
+        desktop, ignore = _kde_proxies()
+    if desktop and not _host_ignored(host, ignore):
+        return desktop.get(scheme) or desktop.get("https") or desktop.get("http")
+    return None
+
+
+def _make_pooled_conn(scheme: str, host: str, port: int, proxy_url: str | None,
+                      timeout: float, context) -> tuple[http.client.HTTPConnection, str]:
+    if proxy_url:
+        p = urlparse(proxy_url)
+        p_host = p.hostname
+        p_port = p.port or 80
+        if not p_host:
+            raise OSError("invalid proxy host")
+        if scheme == "https":
+            conn = http.client.HTTPSConnection(p_host, p_port, timeout=timeout, context=context)
+            tunnel_headers = None
+            if p.username or p.password:
+                creds = base64.b64encode(f"{p.username or ''}:{p.password or ''}".encode("utf-8")).decode("ascii")
+                tunnel_headers = {"Proxy-Authorization": f"Basic {creds}"}
+            conn.set_tunnel(host, port, headers=tunnel_headers)
+            return conn, "relative"
+        return http.client.HTTPConnection(p_host, p_port, timeout=timeout), "absolute"
+    if scheme == "https":
+        return http.client.HTTPSConnection(host, port, timeout=timeout, context=context), "relative"
+    return http.client.HTTPConnection(host, port, timeout=timeout), "relative"
+
+
+def _open_pooled(request: urllib.request.Request, timeout: float, direct: bool, context):
+    parsed = urlparse(request.full_url)
+    scheme = (parsed.scheme or "").lower()
+    host = parsed.hostname
+    if scheme not in ("http", "https") or not host:
+        return None
+    port = parsed.port or (443 if scheme == "https" else 80)
+    proxy_url = _resolve_proxy_for_pool(scheme, host, direct)
+    if proxy_url and (urlparse(proxy_url).scheme or "").lower() != "http":
+        return None  # Let urllib handle non-HTTP proxy schemes if any.
+
+    path_query = parsed.path or "/"
+    if parsed.query:
+        path_query = f"{path_query}?{parsed.query}"
+    req_target = request.full_url if (proxy_url and scheme == "http") else path_query
+    method = request.get_method()
+    headers = {k: v for k, v in request.header_items() if k.lower() != "host"}
+    headers["Connection"] = "keep-alive"
+    if proxy_url and scheme == "http":
+        p = urlparse(proxy_url)
+        if p.username or p.password:
+            creds = base64.b64encode(f"{p.username or ''}:{p.password or ''}".encode("utf-8")).decode("ascii")
+            headers.setdefault("Proxy-Authorization", f"Basic {creds}")
+
+    pool_key = (scheme, host, port, proxy_url or "", id(context) if scheme == "https" else 0)
+    for attempt in range(2):
+        conn = _pool_get(pool_key) if attempt == 0 else None
+        reused = conn is not None
+        if conn is None:
+            conn, _ = _make_pooled_conn(scheme, host, port, proxy_url, timeout, context)
+        else:
+            conn.timeout = timeout
+            if conn.sock is not None:
+                try:
+                    conn.sock.settimeout(timeout)
+                except OSError:
+                    pass
+        try:
+            conn.request(method, req_target, body=request.data, headers=headers)
+            resp = conn.getresponse()
+        except (http.client.HTTPException, OSError):
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+            if reused and attempt == 0:
+                continue
+            raise
+        if resp.status in (301, 302, 303, 307, 308):
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+            return None  # Fall back to urllib redirect handling.
+        if resp.status >= 400:
+            body = resp.read(8192)
+            if not resp.will_close and resp.isclosed() and conn.sock is not None:
+                _pool_put(pool_key, conn)
+            else:
+                try:
+                    conn.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            raise urllib.error.HTTPError(request.full_url, resp.status, resp.reason, resp.headers, io.BytesIO(body))
+        return _PooledResponse(pool_key, conn, resp)
+    return None
+
+
 def urlopen(url, *args, direct: bool = False, **kwargs):
     # urllib can redirect an HTTP request to HTTPS, so use this context for
     # both schemes. It keeps hostname and certificate verification enabled.
     kwargs.setdefault("context", _context(os.environ.get("SSL_CERT_FILE"), os.environ.get("SSL_CERT_DIR")))
+    if isinstance(url, urllib.request.Request) and (url.get_header("Connection") or "").lower() == "keep-alive":
+        timeout = kwargs.get("timeout", args[1] if len(args) > 1 else 30)
+        pooled = _open_pooled(url, timeout=float(timeout or 30), direct=direct, context=kwargs["context"])
+        if pooled is not None:
+            return pooled
     if direct:
         context = kwargs.pop("context")
         opener = urllib.request.build_opener(
