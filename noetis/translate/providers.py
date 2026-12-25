@@ -46,8 +46,10 @@ FIELDS = {
                {"key": "base_url", "label": "Endpoint（可选）", "placeholder": "https://translation.googleapis.com", "secret": False}],
     "local": [{"key": "url", "label": "本地服务地址", "placeholder": "http://127.0.0.1:8766", "secret": False},
               {"key": "timeout", "label": "超时（秒）", "placeholder": "60", "secret": False}],
-    "ollama": [{"key": "url", "label": "服务地址", "placeholder": "http://127.0.0.1:11434 或 http://127.0.0.1:8080/v1", "secret": False},
-               {"key": "model", "label": "模型名称", "placeholder": "hy-mt3-1.8b 或 qwen3-0.6b-mt", "secret": False},
+    "ollama": [{"key": "url", "label": "服务地址", "placeholder": "http://127.0.0.1:11434 或 https://api.siliconflow.cn/v1", "secret": False},
+               {"key": "model", "label": "模型名称", "placeholder": "hy-mt3-1.8b 或 tencent/Hunyuan-MT-7B", "secret": False},
+               {"key": "api_key", "label": "API Key（可选）", "placeholder": "本地留空；云端 OpenAI 兼容接口填 sk-...", "secret": True},
+               {"key": "no_proxy", "label": "跳过系统代理（直连）", "placeholder": "国内 API（如硅基流动）建议开启，避免绕代理变慢", "secret": False, "checkbox": True},
                {"key": "timeout", "label": "超时（秒）", "placeholder": "60", "secret": False}],
     "custom": [{"key": "url", "label": "URL", "placeholder": "https://example.com/translate", "secret": False},
                {"key": "method", "label": "Method", "placeholder": "POST 或 GET", "secret": False},
@@ -63,7 +65,7 @@ PROVIDERS = {
     "deepl": "DeepL",
     "google": "Google 翻译",
     "local": "本地 CS/AI 英中 (CPU)",
-    "ollama": "本地模型 (Ollama / llama.cpp)",
+    "ollama": "流式模型 (Ollama / OpenAI 兼容)",
     "custom": "自定义 HTTP API",
 }
 
@@ -285,14 +287,20 @@ def _ollama_stream(text: str, o: dict, source: str, target: str,
         if not any(tag in model.lower() for tag in ("hy-mt", "hymt", "hunyuan")):
             payload["think"] = False
 
+    api_key = str(o.get("api_key") or "").strip()
+    direct = str(o.get("no_proxy") or "").strip().lower() in ("1", "true", "yes", "on")
+    req_headers = {"User-Agent": "Noetis", "Content-Type": "application/json"}
+    if api_key:
+        req_headers["Authorization"] = f"Bearer {api_key}"
     request = Request(
         endpoint,
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={"User-Agent": "Noetis", "Content-Type": "application/json"},
+        headers=req_headers,
     )
     got = False
     try:
-        with http.urlopen(request, timeout=timeout) as response:
+        opened = http.urlopen(request, timeout=timeout, direct=True) if direct else http.urlopen(request, timeout=timeout)
+        with opened as response:
             for raw_line in response:
                 if cancel and cancel.is_set():
                     return

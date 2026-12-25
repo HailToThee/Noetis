@@ -156,13 +156,79 @@ class SelectionTranslateStreamTests(unittest.TestCase):
         res = settings_api.save_config({
             "selection_translation": {
                 "provider": "ollama",
-                "ollama": {"url": " http://127.0.0.1:11434 ", "model": " hy-mt3-1.8b ", "timeout": "60"},
+                "ollama": {
+                    "url": " https://api.siliconflow.cn/v1 ",
+                    "model": " tencent/Hunyuan-MT-7B ",
+                    "api_key": " sk-test-secret-9876 ",
+                    "no_proxy": "1",
+                    "timeout": "60",
+                },
             }
         })
         saved = res["config"]["selection_translation"]
         self.assertEqual(saved["provider"], "ollama")
-        self.assertEqual(saved["ollama"]["model"], "hy-mt3-1.8b")
-        self.assertEqual(saved["ollama"]["url"], "http://127.0.0.1:11434")
+        self.assertEqual(saved["ollama"]["model"], "tencent/Hunyuan-MT-7B")
+        self.assertEqual(saved["ollama"]["url"], "https://api.siliconflow.cn/v1")
+        self.assertEqual(saved["ollama"]["api_key"], "••••9876")
+        self.assertEqual(saved["ollama"]["no_proxy"], "1")
+        # Updating another field preserves stored real api_key
+        res2 = settings_api.save_config({
+            "selection_translation": {
+                "provider": "ollama",
+                "ollama": {
+                    "url": "https://api.siliconflow.cn/v1",
+                    "model": "tencent/Hunyuan-MT-7B",
+                    "api_key": "••••9876",
+                    "no_proxy": "0",
+                    "timeout": "45",
+                },
+            }
+        })
+        self.assertEqual(res2["config"]["selection_translation"]["ollama"]["api_key"], "••••9876")
+        self.assertEqual(config.load()["selection_translation"]["ollama"]["api_key"], "sk-test-secret-9876")
+        # Clearing api_key works
+        res3 = settings_api.save_config({
+            "selection_translation": {
+                "provider": "ollama",
+                "ollama": {"url": "http://127.0.0.1:11434", "model": "hy-mt3-1.8b", "clear_api_key": True},
+            }
+        })
+        self.assertEqual(res3["config"]["selection_translation"]["ollama"]["api_key"], "")
+        self.assertEqual(config.load()["selection_translation"]["ollama"]["api_key"], "")
+
+    def test_ollama_openai_compatible_with_api_key_and_no_proxy(self):
+        captured = {}
+
+        def fake_urlopen(req, timeout=None, direct=False):
+            captured["url"] = req.full_url
+            captured["auth"] = req.get_header("Authorization")
+            captured["direct"] = direct
+            lines = [
+                b'data: {"choices":[{"delta":{"content":"\xe7\x9b\xb4\xe8\xbf\x9e"}}]}\n',
+                b'data: {"choices":[{"delta":{"content":"\xe6\xb5\x81\xe5\xbc\x8f"}}]}\n',
+                b"data: [DONE]\n",
+            ]
+            return _FakeResponse(lines, content_type="text/event-stream")
+
+        with patch("noetis.server.http.urlopen", side_effect=fake_urlopen):
+            chunks = list(providers.translate_stream(
+                "Direct stream",
+                {
+                    "provider": "ollama",
+                    "ollama": {
+                        "url": "https://api.siliconflow.cn/v1",
+                        "model": "tencent/Hunyuan-MT-7B",
+                        "api_key": "sk-sf-1234",
+                        "no_proxy": "1",
+                    },
+                },
+                "en", "zh",
+            ))
+
+        self.assertEqual(captured["url"], "https://api.siliconflow.cn/v1/chat/completions")
+        self.assertEqual(captured["auth"], "Bearer sk-sf-1234")
+        self.assertTrue(captured["direct"])
+        self.assertEqual("".join(chunks), "直连流式")
 
 
 if __name__ == "__main__":

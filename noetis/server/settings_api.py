@@ -56,7 +56,7 @@ def save_config(patch: dict) -> dict:
                     raise ValueError(f"selection_translation.{provider}.{key} must be a string")
                 values[key] = values[key].strip()
         current = config.load().get("selection_translation") or {}
-        for provider, field in (("baidu", "key"), ("alibaba", "access_key_secret"), ("deepl", "api_key"), ("google", "api_key")):
+        for provider, field in (("baidu", "key"), ("alibaba", "access_key_secret"), ("deepl", "api_key"), ("google", "api_key"), ("ollama", "api_key")):
             values = options.setdefault(provider, {})
             if field in cleared.get(provider, set()):
                 values[field] = ""

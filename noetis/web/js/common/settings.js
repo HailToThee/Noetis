@@ -181,6 +181,8 @@
           local: { url: c.selection_translation?.local?.url || "http://127.0.0.1:8766", timeout: c.selection_translation?.local?.timeout || "60" },
           ollama: { url: c.selection_translation?.ollama?.url || "http://127.0.0.1:11434",
             model: c.selection_translation?.ollama?.model || "hy-mt3-1.8b",
+            api_key: c.selection_translation?.ollama?.api_key || "",
+            no_proxy: c.selection_translation?.ollama?.no_proxy || "",
             timeout: c.selection_translation?.ollama?.timeout || "60" } },
         paper_concurrency: Number.isInteger(c.paper_concurrency) ? Math.max(1, Math.min(4, c.paper_concurrency)) : 1,
         claude: { model: c.claude.model, command: c.claude.command, reasoning_effort: c.claude.reasoning_effort || "" },

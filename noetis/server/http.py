@@ -280,10 +280,17 @@ def _target_host(url) -> str | None:
     return urlparse(raw).hostname
 
 
-def urlopen(url, *args, **kwargs):
+def urlopen(url, *args, direct: bool = False, **kwargs):
     # urllib can redirect an HTTP request to HTTPS, so use this context for
     # both schemes. It keeps hostname and certificate verification enabled.
     kwargs.setdefault("context", _context(os.environ.get("SSL_CERT_FILE"), os.environ.get("SSL_CERT_DIR")))
+    if direct:
+        context = kwargs.pop("context")
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            urllib.request.HTTPSHandler(context=context),
+        )
+        return opener.open(url, *args, **kwargs)
     env_proxies = urllib.request.getproxies()
     if not (env_proxies.get("http") or env_proxies.get("https")):
         desktop, ignore = _gnome_proxies()

@@ -42,7 +42,7 @@ DEFAULTS = {
         "deepl": {"api_key": "", "base_url": ""},
         "google": {"api_key": "", "base_url": ""},
         "local": {"url": "http://127.0.0.1:8766", "timeout": "60"},
-        "ollama": {"url": "http://127.0.0.1:11434", "model": "hy-mt3-1.8b", "timeout": "60"},
+        "ollama": {"url": "http://127.0.0.1:11434", "model": "hy-mt3-1.8b", "api_key": "", "no_proxy": "", "timeout": "60"},
         "custom": {"url": "", "method": "POST", "headers": "", "body": "", "response_path": "data.text"},
     },
     "opencode": {"command": "", "model": "", "extra_args": [], "timeout": 1200},
@@ -147,7 +147,7 @@ def public(cfg: dict) -> dict:
         out[section]["saved_keys"] = [k for k, v in (out[section].pop("keys", None) or {}).items() if v]
     selection = out.get("selection_translation")
     if isinstance(selection, dict):
-        for provider, field in (("baidu", "key"), ("alibaba", "access_key_secret"), ("deepl", "api_key"), ("google", "api_key")):
+        for provider, field in (("baidu", "key"), ("alibaba", "access_key_secret"), ("deepl", "api_key"), ("google", "api_key"), ("ollama", "api_key")):
             options = selection.get(provider)
             if isinstance(options, dict):
                 key = options.get(field) or ""

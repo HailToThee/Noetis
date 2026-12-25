@@ -13,6 +13,11 @@
     const draft = drafts[provider] || {};
     const cleared = !!draft["clear_" + field.key];
     const value = cleared ? "" : (draft[field.key] ?? (values(provider)[field.key] || ""));
+    if (field.checkbox) {
+      const checked = ["1", "true", "yes", "on"].includes(String(value).trim().toLowerCase());
+      return '<label class="info-field"><span>' + PR.esc(field.label) + '</span><span class="tp-auto"><input type="checkbox" data-tp-key="' +
+        PR.esc(field.key) + '"' + (checked ? " checked" : "") + '> <span class="hint">' + PR.esc(field.placeholder || "") + '</span></span></label>';
+    }
     const placeholder = cleared ? PR.t("已清空，保存后生效") : (field.placeholder || "");
     const input = '<input class="input" data-tp-key="' + PR.esc(field.key) + '" type="' + (field.secret ? "password" : "text") +
       '" value="' + PR.esc(value) + '" placeholder="' + PR.esc(placeholder) + '" autocomplete="off">';
@@ -28,7 +33,9 @@
   function remember() {
     if (!rendered || activeTab !== "api") return;
     const draft = (drafts[rendered] ||= {});
-    for (const input of dialog().querySelectorAll("[data-tp-key]")) draft[input.dataset.tpKey] = input.value.trim();
+    for (const input of dialog().querySelectorAll("[data-tp-key]")) {
+      draft[input.dataset.tpKey] = input.type === "checkbox" ? (input.checked ? "1" : "0") : input.value.trim();
+    }
   }
 
   function rulesToText(list) {
@@ -126,7 +133,9 @@
   function collect() {
     const provider = dialog().querySelector("[data-tp-provider]").value;
     const options = {};
-    for (const input of dialog().querySelectorAll("[data-tp-key]")) options[input.dataset.tpKey] = input.value.trim();
+    for (const input of dialog().querySelectorAll("[data-tp-key]")) {
+      options[input.dataset.tpKey] = input.type === "checkbox" ? (input.checked ? "1" : "0") : input.value.trim();
+    }
     const draft = (drafts[provider] ||= {});
     Object.assign(draft, options);
     for (const [k, v] of Object.entries(draft)) if (k.startsWith("clear_") && v) options[k] = true;
