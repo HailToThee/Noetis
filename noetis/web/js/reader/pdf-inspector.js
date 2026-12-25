@@ -128,6 +128,7 @@
   const inflight = new Map();
   const inlineKey = "noetis-pdf-inline-translate";
   let requestSeq = 0;
+  let paneCtrl = null;
   const translatePane = () => PR.$("#pdfInspector [data-pane='translate']");
   const source = () => translatePane()?.querySelector("[data-tp-source]");
   const result = () => translatePane()?.querySelector("[data-tp-result]");
@@ -174,7 +175,7 @@
     if (host) host.innerHTML = state.history.map((h, i) => '<button class="tp-history-item" data-tp-history-i="' + i + '">' + PR.esc(h.text.slice(0, 90)) + "</button>").join("");
     PR.ls.set(tkey, { auto: state.auto, history: state.history });
   }
-  async function fetchTranslation(rawText, page, force) {
+  async function fetchTranslation(rawText, page, force, onDelta, signal) {
     const text = clean(rawText);
     if (!text) return "";
     const engine = translatePane()?.querySelector("[data-tp-engine]")?.value || "default";
@@ -182,21 +183,126 @@
     const fromLang = dir === "en" ? "zh" : "auto";
     const toLang = dir === "en" ? "en" : dir === "zh" ? "zh" : "auto";
     const key = engine + "\0" + dir + "\0" + text;
-    if (!force && cache.has(key)) return cache.get(key);
-    if (!force && inflight.has(key)) return inflight.get(key);
-    const req = PR.api("/api/p/" + PR.pid + "/translate-selection", {
+    if (!force && cache.has(key)) {
+      const hit = cache.get(key);
+      if (typeof onDelta === "function") onDelta(hit);
+      return hit;
+    }
+
+    const subscribe = (entry) => new Promise((resolve, reject) => {
+      if (signal?.aborted) return reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+      const sub = { onDelta: typeof onDelta === "function" ? onDelta : null, resolve, reject, done: false };
+      entry.subs.add(sub);
+      if (entry.partial && sub.onDelta) sub.onDelta(entry.partial);
+      const onAbort = () => {
+        if (sub.done) return;
+        sub.done = true;
+        entry.subs.delete(sub);
+        if (!entry.subs.size && entry.ctrl) entry.ctrl.abort();
+        reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+      };
+      if (signal) signal.addEventListener("abort", onAbort, { once: true });
+      entry.promise.then(
+        (val) => {
+          if (sub.done) return;
+          sub.done = true;
+          if (signal) signal.removeEventListener("abort", onAbort);
+          resolve(val);
+        },
+        (err) => {
+          if (sub.done) return;
+          sub.done = true;
+          if (signal) signal.removeEventListener("abort", onAbort);
+          reject(err);
+        },
+      );
+    });
+
+    if (!force && inflight.has(key)) return subscribe(inflight.get(key));
+
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    const entry = { subs: new Set(), partial: "", ctrl, promise: null };
+    const notify = (partial) => {
+      entry.partial = partial;
+      for (const sub of entry.subs) {
+        try { sub.onDelta?.(partial); } catch (_) { /* ignore UI callback errors */ }
+      }
+    };
+    const payload = { anchor: null, text, page: page || null, from_lang: fromLang, to_lang: toLang };
+    const fallbackOnce = () => PR.api("/api/p/" + PR.pid + "/translate-selection", {
       method: "POST",
-      body: { anchor: null, text, page: page || null, from_lang: fromLang, to_lang: toLang },
+      body: payload,
     }).then((data) => {
       const translated = data.translation || "";
+      if (translated) notify(translated);
+      return translated;
+    });
+
+    const runStream = async () => {
+      if (typeof fetch !== "function" || typeof TextDecoder !== "function") {
+        return fallbackOnce();
+      }
+      const res = await fetch("/api/p/" + PR.pid + "/translate-selection-stream", {
+        method: "POST",
+        signal: ctrl?.signal,
+        headers: { "Content-Type": "application/json", "X-Token": PR.token || "" },
+        body: JSON.stringify(payload),
+      });
+      if (res.status === 404) return fallbackOnce();
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || ("HTTP " + res.status));
+      }
+      if (!res.body || typeof res.body.getReader !== "function") {
+        const data = await res.json().catch(() => ({}));
+        const translated = data.translation || "";
+        if (translated) notify(translated);
+        return translated;
+      }
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      let acc = "";
+      let finalText = null;
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let idx;
+        while ((idx = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, idx);
+          buf = buf.slice(idx + 1);
+          if (!line.trim()) continue;
+          const ev = JSON.parse(line);
+          if (ev.error) throw new Error(ev.error);
+          if (typeof ev.text === "string") {
+            acc = ev.text;
+            notify(acc);
+          } else if (ev.t) {
+            acc += ev.t;
+            notify(acc);
+          }
+          if (ev.done) {
+            finalText = typeof ev.translation === "string" ? ev.translation : acc;
+            if (finalText !== acc) {
+              acc = finalText;
+              notify(acc);
+            }
+          }
+        }
+      }
+      return (finalText !== null ? finalText : acc).trim();
+    };
+
+    entry.promise = runStream().then((translated) => {
       cache.set(key, translated);
       remember(text, translated, page);
       return translated;
     }).finally(() => {
-      if (inflight.get(key) === req) inflight.delete(key);
+      if (inflight.get(key) === entry) inflight.delete(key);
     });
-    inflight.set(key, req);
-    return req;
+    inflight.set(key, entry);
+    return subscribe(entry);
   }
   PR.fetchSelectionTranslation = fetchTranslation;
 
@@ -207,16 +313,29 @@
     const engine = translatePane()?.querySelector("[data-tp-engine]")?.value || "default";
     const dir = translatePane()?.querySelector("[data-tp-dir]")?.value || "auto";
     const key = engine + "\0" + dir + "\0" + text;
+    if (paneCtrl) { paneCtrl.abort(); paneCtrl = null; }
     const seq = ++requestSeq;
     if (!force && cache.has(key)) { box.textContent = cache.get(key); return; }
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    paneCtrl = ctrl;
     box.textContent = PR.t("正在翻译…"); box.setAttribute("aria-busy", "true");
     try {
-      const translated = await fetchTranslation(text, page, force);
+      const translated = await fetchTranslation(
+        text,
+        page,
+        force,
+        (partial) => { if (seq === requestSeq && partial) box.textContent = partial; },
+        ctrl?.signal,
+      );
       if (seq !== requestSeq) return;
       box.textContent = translated || PR.t("没有译文");
     } catch (error) {
+      if (error?.name === "AbortError") return;
       if (seq === requestSeq) box.textContent = PR.t("翻译失败：{msg}", { msg: error.message });
-    } finally { if (seq === requestSeq) box.setAttribute("aria-busy", "false"); }
+    } finally {
+      if (paneCtrl === ctrl) paneCtrl = null;
+      if (seq === requestSeq) box.setAttribute("aria-busy", "false");
+    }
   }
 
   function refreshInfo() {

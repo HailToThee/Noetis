@@ -486,6 +486,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._chat(ws, body)
             if parts[4] == "notehelp":
                 return notehelp.handle(self, ws, body)
+            if parts[4] == "translate-selection-stream" and len(parts) == 5:
+                from ..translate import selection as selection_translate
+                return selection_translate.handle_stream(self, ws, body)
             res = paper_api.post(app, ws, parts, body)
             if res is not None:
                 return self._json(200, res)

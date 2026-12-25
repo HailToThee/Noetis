@@ -116,8 +116,8 @@ function setupHarness(initialInline = null) {
         return !!on;
       },
     },
-    fetchSelectionTranslation: (quote, page, force) =>
-      new Promise((resolve, reject) => requests.push({ quote, page, force, resolve, reject })),
+    fetchSelectionTranslation: (quote, page, force, onDelta, signal) =>
+      new Promise((resolve, reject) => requests.push({ quote, page, force, onDelta, signal, resolve, reject })),
     translateSelection: (payload) => sidebarOpens.push(payload),
   };
 
@@ -134,6 +134,7 @@ function setupHarness(initialInline = null) {
   vm.runInNewContext(code, {
     window: { PR },
     document,
+    AbortController,
     getSelection: () => selection,
     navigator: { clipboard: { writeText: async (text) => { copied.push(text); } } },
     innerWidth: 1280,
@@ -240,4 +241,28 @@ test("newer selection ignores stale inline translation response and retry forces
   h.requests[2].resolve("贝塔（重译）");
   await flush();
   assert.equal(h.trBody.textContent, "贝塔（重译）");
+});
+
+test("inline translation streams partial deltas live and aborts stale stream on new selection", async () => {
+  const h = setupHarness(true);
+  h.selectText("First streaming sentence.");
+  assert.equal(h.requests.length, 1);
+  assert.equal(typeof h.requests[0].onDelta, "function");
+
+  h.requests[0].onDelta("第一");
+  assert.equal(h.trBody.textContent, "第一");
+  h.requests[0].onDelta("第一条流式");
+  assert.equal(h.trBody.textContent, "第一条流式");
+
+  h.selectText("Second sentence.");
+  assert.equal(h.requests[0].signal.aborted, true);
+  assert.equal(h.requests.length, 2);
+  h.requests[0].onDelta("第一条流式（迟到）");
+  assert.equal(h.trBody.textContent, "正在翻译…");
+
+  h.requests[1].onDelta("第二句");
+  assert.equal(h.trBody.textContent, "第二句");
+  h.requests[1].resolve("第二句。");
+  await flush();
+  assert.equal(h.trBody.textContent, "第二句。");
 });

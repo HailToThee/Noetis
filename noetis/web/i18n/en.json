@@ -2311,5 +2311,13 @@
   "通用模式": "General Mode",
   "暂无项目，点击 + 新建": "No projects yet. Click + to create one.",
   "拖动调整高度（双击恢复）": "Drag to resize height (double-click to reset)",
+  "本地模型 (Ollama / llama.cpp)": "Local Model (Ollama / llama.cpp)",
+  "服务地址": "Service URL",
+  "模型名称": "Model Name",
+  "本地模型还没填模型名称": "Local model name is not set",
+  "本地模型翻译失败：{msg}": "Local model translation failed: {msg}",
+  "本地模型服务返回 {code}：{detail}": "Local model service returned {code}: {detail}",
+  "本地模型服务连不上（请检查 Ollama / llama.cpp 是否已启动）：{msg}": "Cannot connect to local model service (check Ollama / llama.cpp): {msg}",
+  "本地模型没有返回译文": "Local model returned no translation",
   "发送": "Send"
 }

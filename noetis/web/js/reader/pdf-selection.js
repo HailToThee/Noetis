@@ -77,9 +77,27 @@
     bar.style.top = top + "px";
   };
 
+  let inlineCtrl = null;
+  let posRaf = 0;
+  const schedulePos = (rect) => {
+    if (posRaf) return;
+    if (typeof requestAnimationFrame === "function") {
+      posRaf = requestAnimationFrame(() => { posRaf = 0; if (pending) position(rect); });
+    } else {
+      position(rect);
+    }
+  };
+  const cancelInline = () => {
+    if (inlineCtrl) { inlineCtrl.abort(); inlineCtrl = null; }
+    if (posRaf && typeof cancelAnimationFrame === "function") { cancelAnimationFrame(posRaf); posRaf = 0; }
+  };
+
   const runInline = async (sel, force) => {
     if (!sel || !sel.quote) return;
+    cancelInline();
     const seq = ++inlineSeq;
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    inlineCtrl = ctrl;
     lastTranslated = "";
     trBox.hidden = false;
     bar.classList.add("has-tr");
@@ -87,8 +105,14 @@
     trBody.setAttribute("aria-busy", "true");
     position(sel.rect);
     try {
+      const onDelta = (partial) => {
+        if (seq !== inlineSeq || !pending || !partial) return;
+        lastTranslated = partial;
+        trBody.textContent = partial;
+        schedulePos(sel.rect);
+      };
       const translated = PR.fetchSelectionTranslation
-        ? await PR.fetchSelectionTranslation(sel.quote, sel.page, !!force)
+        ? await PR.fetchSelectionTranslation(sel.quote, sel.page, !!force, onDelta, ctrl?.signal)
         : (await PR.api("/api/p/" + PR.pid + "/translate-selection", {
             method: "POST",
             body: { anchor: null, text: sel.quote, page: sel.page || null, from_lang: "auto", to_lang: "auto" },
@@ -98,15 +122,18 @@
       trBody.textContent = translated || PR.t("没有译文");
       position(sel.rect);
     } catch (error) {
+      if (error?.name === "AbortError") return;
       if (seq !== inlineSeq || !pending) return;
       trBody.textContent = PR.t("翻译失败：{msg}", { msg: error.message });
       position(sel.rect);
     } finally {
+      if (inlineCtrl === ctrl) inlineCtrl = null;
       if (seq === inlineSeq) trBody.setAttribute("aria-busy", "false");
     }
   };
 
   const hide = () => {
+    cancelInline();
     inlineSeq++;
     pending = null;
     lastTranslated = "";

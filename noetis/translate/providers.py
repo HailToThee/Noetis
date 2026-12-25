@@ -10,7 +10,9 @@ import hashlib
 import hmac
 import json
 import random
+import threading
 import uuid
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
@@ -44,6 +46,9 @@ FIELDS = {
                {"key": "base_url", "label": "Endpoint（可选）", "placeholder": "https://translation.googleapis.com", "secret": False}],
     "local": [{"key": "url", "label": "本地服务地址", "placeholder": "http://127.0.0.1:8766", "secret": False},
               {"key": "timeout", "label": "超时（秒）", "placeholder": "60", "secret": False}],
+    "ollama": [{"key": "url", "label": "服务地址", "placeholder": "http://127.0.0.1:11434 或 http://127.0.0.1:8080/v1", "secret": False},
+               {"key": "model", "label": "模型名称", "placeholder": "hy-mt3-1.8b 或 qwen3-0.6b-mt", "secret": False},
+               {"key": "timeout", "label": "超时（秒）", "placeholder": "60", "secret": False}],
     "custom": [{"key": "url", "label": "URL", "placeholder": "https://example.com/translate", "secret": False},
                {"key": "method", "label": "Method", "placeholder": "POST 或 GET", "secret": False},
                {"key": "headers", "label": "Headers（JSON）", "placeholder": '{"Authorization":"Bearer <key>"}', "secret": False},
@@ -58,6 +63,7 @@ PROVIDERS = {
     "deepl": "DeepL",
     "google": "Google 翻译",
     "local": "本地 CS/AI 英中 (CPU)",
+    "ollama": "本地模型 (Ollama / llama.cpp)",
     "custom": "自定义 HTTP API",
 }
 
@@ -171,22 +177,174 @@ def _google(text: str, o: dict, source: str, target: str) -> str:
     return str(translations[0].get("translatedText") or "")
 
 
-def _local(text: str, o: dict, source: str, target: str) -> str:
+def _local_stream(text: str, o: dict, source: str, target: str,
+                  cancel: threading.Event | None = None) -> Iterator[str]:
     if (source, target) != ("en", "zh"):
         raise ProviderError(tr("本地 CS/AI 模型只支持英译中"))
     base = str(o.get("url") or "http://127.0.0.1:8766").rstrip("/")
-    body = json.dumps({"text": text, "source": source, "target": target}, ensure_ascii=False).encode()
+    body = json.dumps({"text": text, "source": source, "target": target, "stream": True}, ensure_ascii=False).encode()
+    timeout = float(o.get("timeout") or 60)
+    request = Request(base + "/translate", data=body, headers={"User-Agent": "Noetis", "Content-Type": "application/json"})
     try:
-        data = _json(_open(base + "/translate", body, {"Content-Type": "application/json"},
-                           float(o.get("timeout") or 60)))
-    except ProviderError as error:
-        raise ProviderError(tr("本地翻译服务没有响应，请先启动 Noetis 本地翻译服务。{msg}", msg=str(error))) from error
+        with http.urlopen(request, timeout=timeout) as response:
+            ctype = str(response.headers.get("Content-Type") or "").lower()
+            if "ndjson" in ctype or "event-stream" in ctype:
+                got = False
+                for raw_line in response:
+                    if cancel and cancel.is_set():
+                        return
+                    line = raw_line.decode("utf-8", "replace").strip()
+                    if not line:
+                        continue
+                    if line.startswith("data:"):
+                        line = line[5:].strip()
+                        if line == "[DONE]":
+                            break
+                    try:
+                        ev = json.loads(line)
+                    except ValueError:
+                        continue
+                    if ev.get("error"):
+                        raise ProviderError(tr("本地翻译失败：{msg}", msg=str(ev["error"])[:300]))
+                    chunk = ev.get("t") or ev.get("delta") or ""
+                    if chunk:
+                        got = True
+                        yield str(chunk)
+                    if ev.get("done"):
+                        break
+                if not got:
+                    raise ProviderError(tr("本地翻译没有返回译文"))
+                return
+            data = _json(response.read())
+    except ProviderError:
+        raise
+    except HTTPError as error:
+        detail = error.read(300).decode("utf-8", "replace")
+        raise ProviderError(tr("本地翻译服务没有响应，请先启动 Noetis 本地翻译服务。{msg}",
+                               msg=tr("翻译接口返回 {code}：{detail}", code=error.code, detail=detail))) from error
+    except Exception as error:  # noqa: BLE001
+        raise ProviderError(tr("本地翻译服务没有响应，请先启动 Noetis 本地翻译服务。{msg}",
+                               msg=str(error)[:200])) from error
     if data.get("error"):
         raise ProviderError(tr("本地翻译失败：{msg}", msg=str(data["error"])[:300]))
     result = data.get("translation")
     if not result:
         raise ProviderError(tr("本地翻译没有返回译文"))
-    return str(result)
+    yield str(result)
+
+
+def _local(text: str, o: dict, source: str, target: str) -> str:
+    return "".join(_local_stream(text, o, source, target))
+
+
+def _ollama_messages(text: str, model: str, source: str, target: str) -> list[dict[str, str]]:
+    tgt_name = "Chinese" if target == "zh" else "English"
+    low = model.lower()
+    if any(tag in low for tag in ("hy-mt", "hymt", "hunyuan")):
+        return [{"role": "user", "content": f"Translate the following segment into {tgt_name}, without additional explanation.\n\n{text}"}]
+    sys_prompt = (
+        f"You are a professional academic translator. Translate the user text faithfully into concise, fluent "
+        f"{'Simplified Chinese' if target == 'zh' else 'English'}. "
+        "Keep model/dataset names, citations, numbers, and LaTeX math intact. Output ONLY the translation with no explanation."
+    )
+    return [{"role": "system", "content": sys_prompt}, {"role": "user", "content": text}]
+
+
+def _ollama_stream(text: str, o: dict, source: str, target: str,
+                   cancel: threading.Event | None = None) -> Iterator[str]:
+    base = str(o.get("url") or "http://127.0.0.1:11434").strip().rstrip("/")
+    model = str(o.get("model") or "hy-mt3-1.8b").strip()
+    if not model:
+        raise ProviderError(tr("本地模型还没填模型名称"))
+    timeout = float(o.get("timeout") or 60)
+    messages = _ollama_messages(text, model, source, target)
+    is_openai_compat = base.endswith("/v1") or base.endswith("/chat/completions")
+    if is_openai_compat:
+        endpoint = base if base.endswith("/chat/completions") else (base + "/chat/completions")
+        payload = {
+            "model": model,
+            "messages": messages,
+            "stream": True,
+            "temperature": 0.1,
+            "top_p": 0.8,
+            "max_tokens": max(256, min(4096, len(text) * 3)),
+        }
+    else:
+        endpoint = base if base.endswith("/api/chat") else (base + "/api/chat")
+        payload = {
+            "model": model,
+            "messages": messages,
+            "stream": True,
+            "options": {
+                "temperature": 0.1,
+                "top_p": 0.8,
+                "repeat_penalty": 1.05,
+                "num_predict": max(256, min(4096, len(text) * 3)),
+            },
+        }
+        if not any(tag in model.lower() for tag in ("hy-mt", "hymt", "hunyuan")):
+            payload["think"] = False
+
+    request = Request(
+        endpoint,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"User-Agent": "Noetis", "Content-Type": "application/json"},
+    )
+    got = False
+    try:
+        with http.urlopen(request, timeout=timeout) as response:
+            for raw_line in response:
+                if cancel and cancel.is_set():
+                    return
+                line = raw_line.decode("utf-8", "replace").strip()
+                if not line:
+                    continue
+                if is_openai_compat:
+                    if not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        ev = json.loads(data_str)
+                    except ValueError:
+                        continue
+                    if ev.get("error"):
+                        err = ev["error"]
+                        msg = err.get("message") if isinstance(err, dict) else str(err)
+                        raise ProviderError(tr("本地模型翻译失败：{msg}", msg=str(msg)[:300]))
+                    choices = ev.get("choices") or []
+                    delta = ((choices[0].get("delta") or {}) if choices else {})
+                    chunk = delta.get("content") or ""
+                    if chunk:
+                        got = True
+                        yield str(chunk)
+                else:
+                    try:
+                        ev = json.loads(line)
+                    except ValueError:
+                        continue
+                    if ev.get("error"):
+                        raise ProviderError(tr("本地模型翻译失败：{msg}", msg=str(ev["error"])[:300]))
+                    chunk = ((ev.get("message") or {}).get("content")) or ""
+                    if chunk:
+                        got = True
+                        yield str(chunk)
+                    if ev.get("done"):
+                        break
+    except ProviderError:
+        raise
+    except HTTPError as error:
+        detail = error.read(300).decode("utf-8", "replace")
+        raise ProviderError(tr("本地模型服务返回 {code}：{detail}", code=error.code, detail=detail)) from error
+    except Exception as error:  # noqa: BLE001
+        raise ProviderError(tr("本地模型服务连不上（请检查 Ollama / llama.cpp 是否已启动）：{msg}", msg=str(error)[:200])) from error
+    if not got:
+        raise ProviderError(tr("本地模型没有返回译文"))
+
+
+def _ollama(text: str, o: dict, source: str, target: str) -> str:
+    return "".join(_ollama_stream(text, o, source, target)).strip()
 
 
 def _path(data, path: str):
@@ -221,7 +379,8 @@ def _custom(text: str, o: dict, source: str, target: str) -> str:
     return str(result)
 
 
-_ADAPTERS = {"baidu": _baidu, "alibaba": _alibaba, "deepl": _deepl, "google": _google, "local": _local, "custom": _custom}
+_ADAPTERS = {"baidu": _baidu, "alibaba": _alibaba, "deepl": _deepl, "google": _google, "local": _local, "ollama": _ollama, "custom": _custom}
+_STREAM_ADAPTERS = {"local": _local_stream, "ollama": _ollama_stream}
 
 
 def translate(text: str, options: dict, from_lang: str = "auto", to_lang: str = "auto") -> str:
@@ -231,3 +390,19 @@ def translate(text: str, options: dict, from_lang: str = "auto", to_lang: str = 
     if not adapter: raise ProviderError(tr("未知的划词翻译接口：{name}", name=provider))
     source, target = direction(text, from_lang, to_lang)
     return adapter(text, options.get(provider) or {}, source, target)
+
+
+def translate_stream(text: str, options: dict, from_lang: str = "auto", to_lang: str = "auto",
+                     cancel: threading.Event | None = None) -> Iterator[str]:
+    provider = str(options.get("provider") or "").lower()
+    if provider == "llm": raise ProviderError(tr("llm 由对话模型处理"))
+    source, target = direction(text, from_lang, to_lang)
+    stream_adapter = _STREAM_ADAPTERS.get(provider)
+    if stream_adapter:
+        yield from stream_adapter(text, options.get(provider) or {}, source, target, cancel)
+        return
+    adapter = _ADAPTERS.get(provider)
+    if not adapter: raise ProviderError(tr("未知的划词翻译接口：{name}", name=provider))
+    result = adapter(text, options.get(provider) or {}, source, target)
+    if result:
+        yield result

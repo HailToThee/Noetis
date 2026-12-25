@@ -327,11 +327,11 @@
       ) +
       "</div>";
     if (on) {
-      const bodyText = barBusy
-        ? PR.t("正在翻译…")
-        : barError
-          ? PR.t("翻译失败：{msg}", { msg: barError })
-          : (barTranslation || PR.t("没有译文"));
+      const bodyText = barError
+        ? PR.t("翻译失败：{msg}", { msg: barError })
+        : barTranslation
+          ? barTranslation
+          : (barBusy ? PR.t("正在翻译…") : PR.t("没有译文"));
       html += '<div class="web-sel-tr">' +
         '<div class="web-sel-tr-body' + (barError ? " err" : "") + '" role="status" aria-live="polite" aria-busy="' + String(!!barBusy) + '">' +
         PR.esc(bodyText) + '</div>' +
@@ -346,22 +346,47 @@
     return html;
   }
 
+  let inlineCtrl = null;
+  let barPaintTimer = 0;
+  function cancelInline() {
+    if (inlineCtrl) { inlineCtrl.abort(); inlineCtrl = null; }
+    if (barPaintTimer) { clearTimeout(barPaintTimer); barPaintTimer = 0; }
+  }
+  function scheduleBarPaint(seq) {
+    if (barPaintTimer) return;
+    barPaintTimer = setTimeout(() => {
+      barPaintTimer = 0;
+      if (seq === inlineSeq && selection) void showBar();
+    }, 55);
+  }
+
   async function runInlineTranslation(force) {
     if (!selection) return;
     if (typeof PR.fetchSelectionTranslation !== "function") return;
+    cancelInline();
     const seq = ++inlineSeq;
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    inlineCtrl = ctrl;
     barBusy = true;
     barError = "";
     barTranslation = "";
     await showBar();
     try {
-      const result = await PR.fetchSelectionTranslation(selection.quote, null, !!force);
+      const onDelta = (partial) => {
+        if (seq !== inlineSeq || !selection || !partial) return;
+        barTranslation = partial;
+        scheduleBarPaint(seq);
+      };
+      const result = await PR.fetchSelectionTranslation(selection.quote, null, !!force, onDelta, ctrl?.signal);
       if (seq !== inlineSeq || !selection) return;
       barTranslation = result || "";
     } catch (error) {
+      if (error?.name === "AbortError") return;
       if (seq !== inlineSeq || !selection) return;
       barError = error?.message || String(error);
     } finally {
+      if (inlineCtrl === ctrl) inlineCtrl = null;
+      if (barPaintTimer) { clearTimeout(barPaintTimer); barPaintTimer = 0; }
       if (seq === inlineSeq && selection) {
         barBusy = false;
         await showBar();
@@ -370,6 +395,7 @@
   }
 
   function clearSelection() {
+    cancelInline();
     inlineSeq += 1;
     selection = null;
     token = "";
