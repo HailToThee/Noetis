@@ -42,10 +42,12 @@ class SelectionTranslateStreamTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
-        self.home_patch = patch.object(config, "HOME", self.root / "home")
-        self.home_patch.start()
-        self.addCleanup(self.home_patch.stop)
-        config.HOME.mkdir(parents=True, exist_ok=True)
+        home = self.root / "home"
+        home.mkdir(parents=True, exist_ok=True)
+        for attr, val in (("HOME", home), ("CONFIG_PATH", home / "config.json")):
+            p = patch.object(config, attr, val)
+            p.start()
+            self.addCleanup(p.stop)
         paper_dir = self.root / "paper"
         paper_dir.mkdir(parents=True, exist_ok=True)
         write_json_atomic(paper_dir / "paper.json", {"meta": {"title_en": "Demo"}, "blocks": [{"id": "b1", "en": "Hello world."}]})
