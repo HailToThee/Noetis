@@ -23,12 +23,24 @@ class ProviderTest(unittest.TestCase):
     def test_local_provider_posts_text_and_returns_translation(self):
         seen = {}
 
-        def fake_open(url, data, headers, timeout):
-            seen["url"] = url
-            seen["body"] = json.loads(data)
-            return json.dumps({"translation": "你好世界"}).encode()
+        class _FakeResp:
+            headers = {"Content-Type": "application/json"}
 
-        with mock.patch.object(providers, "_open", side_effect=fake_open):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return json.dumps({"translation": "你好世界"}).encode()
+
+        def fake_urlopen(req, timeout=None):
+            seen["url"] = req.full_url
+            seen["body"] = json.loads(req.data)
+            return _FakeResp()
+
+        with mock.patch.object(providers.http, "urlopen", side_effect=fake_urlopen):
             out = providers.translate("Hello world", {"provider": "local", "local": {
                 "url": "http://127.0.0.1:8766/",
             }}, "en", "zh")

@@ -118,6 +118,53 @@ class LangsTest(unittest.TestCase):
         with mock.patch("noetis.app.i18n.lang", lambda: "en"):
             self.assertEqual(langs.reply_lang({}), "英文（English）")
 
+    def test_detect_question_language_only_reads_the_ask(self):
+        """只判读者自己那句提问：引用原文、公式、代码、URL 和缩写都不算。"""
+        cases = [
+            ("这是什么意思", "zh"),
+            ("Execution-TTT 怎么读取 $U^R$？", "zh"),
+            ("解释一下 synchronous turn-based execution", "zh"),
+            ("这是什么意思\n```python\nx = 1\n```", "zh"),
+            ('"The model converges in three steps after warm-up." 这是什么意思', "zh"),
+            ("What does this equation mean?", "en"),
+            ('"The model converges in three steps after warm-up."', "en"),
+            ("この式は何ですか？", "ja"),
+            ("이 식은 무엇인가요?", "ko"),
+            ("$\\phi_R$?", None),
+            ("", None),
+            ("？", None),
+            ("TTT RLHF", None),
+            ("看", None),
+        ]
+        for text, want in cases:
+            with self.subTest(text=text):
+                self.assertEqual(langs.detect_question_lang(text), want)
+
+    def test_reply_language_follows_the_question_first(self):
+        with mock.patch("noetis.app.i18n.lang", lambda: "en"), \
+                mock.patch("noetis.app.config.load", return_value={"target": "zh"}):
+            # 不传 question：老行为不变，没译过的论文跟界面语言。
+            self.assertEqual(langs.reply_lang({}), "英文（English）")
+            # 读者这句提问的语言排在最前，压过界面语言和论文的译文语言。
+            self.assertEqual(langs.reply_lang({}, "这是什么意思"), "中文")
+            self.assertEqual(langs.reply_lang({"target": "de"}, "这是什么意思"), "中文")
+            self.assertEqual(langs.reply_lang({}, "What does this paragraph argue?"), "英文（English）")
+            # 看不出提问语言时：论文译文语言 → 设置里的译文语言 → 界面语言。
+            self.assertEqual(langs.reply_lang({"target": "de"}, "$\\phi_R$?"), "德语（Deutsch）")
+            self.assertEqual(langs.reply_lang({}, "$\\phi_R$?"), "中文")
+        with mock.patch("noetis.app.i18n.lang", lambda: "zh-Hant"):
+            self.assertEqual(langs.reply_lang({}, "这是什么意思"), "繁体中文（正體中文）")
+
+    def test_margin_note_answer_language_follows_the_note_question(self):
+        """页边笔记提问同样跟着笔记那句话的语言，不跟界面语言。"""
+        set_meta(self.ws, title_en="RUABench")
+        note = {"anchor": None, "body": "这是什么意思"}
+        with mock.patch("noetis.app.i18n.lang", lambda: "en"), \
+                mock.patch("noetis.app.config.load", return_value={"target": "zh"}):
+            text = prompts.answer(self.ws, note)
+        self.assertIn("用中文", text)
+        self.assertNotIn("用英文（English）", text)
+
     def test_first_translation_records_target(self):
         def run(cfg, prompt, cwd, images=None, cancel=None, meter=None):
             self.assertIn("译成韩语", prompt)

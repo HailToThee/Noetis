@@ -4,6 +4,19 @@
 """
 from __future__ import annotations
 
+import re
+
+# 判断“读者这句提问用什么语言”之前，先剔掉不属于提问本身的：代码块/行内代码、LaTeX、URL、大段引用。
+_CODE = re.compile(r"```[\s\S]*?(?:```|$)|`[^`\n]+`")
+_MATH = re.compile(r"\$\$[\s\S]*?(?:\$\$|$)|\\\[[\s\S]*?(?:\\\]|$)|\\\([\s\S]*?(?:\\\)|$)|\$[^$\n]+\$")
+_URL = re.compile(r"(?:https?|ftp)://\S+|www\.\S+", re.I)
+# 只剔够长的引号内容：短引号多半是被问的术语，长引号才是粘进来的原文。
+_QUOTE = re.compile(r'"[^"]{20,}"|“[^”]{20,}”|「[^」]{20,}」|『[^』]{20,}』')
+_KANA = re.compile("[぀-ゟ゠-ヿㇰ-ㇿ]")  # 平假名、片假名
+_HANGUL = re.compile("[가-힯ᄀ-ᇿ㄰-㆏]")  # 谚文
+_HANZI = re.compile("[㐀-䶿一-鿿豈-﫿]")  # 汉字（简繁共用）
+_WORD = re.compile(r"[A-Za-z]+(?:['’\-][A-Za-z]+)*")
+
 # 代码 → (界面上显示的名字, 提示词里怎么称呼, 英文名)
 TARGETS = {
     "zh": ("简体中文", "中文", "Chinese"),  # i18n-ok 语言名
@@ -61,12 +74,61 @@ def listing() -> list[dict]:
     return [{"id": k, "name": v[0]} for k, v in TARGETS.items()]
 
 
-def reply_lang(meta: dict | None) -> str:
-    """问 AI、整理笔记用什么语言回答：论文翻过就用译文语言，没翻过跟界面语言。提示词里的称呼。"""
+def detect_question_lang(text: str) -> str | None:
+    """只看读者自己那句提问判断语言：引用的原文、代码、公式、URL 都不参与。
+
+    优先级：假名→日语，谚文→韩语，两个以上汉字→中文，两个以上英文词→英文；
+    空串、纯符号、公式、单个词或缩写看不出来，返回 None 让调用方走兜底语言。
+    判成中文时统一返回 "zh"，简体还是繁体由 reply_lang 按论文/界面语言定。
+    """
+    if not isinstance(text, str) or not text.strip():
+        return None
+    skeleton = _URL.sub(" ", _MATH.sub(" ", _CODE.sub(" ", text))).strip()
+    question = _QUOTE.sub(" ", skeleton).strip() or skeleton  # 整条都是引用时，引用本身就算提问
+    if not question:
+        return None
+    if _KANA.search(question):
+        return "ja"
+    if _HANGUL.search(question):
+        return "ko"
+    if len(_HANZI.findall(question)) >= 2:
+        return "zh"
+    words = _WORD.findall(question)
+    # 全是四个字母以内的大写缩写（TTT、RLHF）不算英文词，免得公式/代号被当成提问。
+    if len(words) >= 2 and any(not (w.isupper() and len(w) <= 4) for w in words):
+        return "en"
+    return None
+
+
+def _zh_variant(meta: dict) -> str:
+    """判成中文时用简体还是繁体：论文记了中文译文语言就听论文的，否则听界面语言。"""
+    if meta.get("target") in ("zh", "zh-Hant"):
+        return meta["target"]
+    from ..app import i18n
+    return "zh-Hant" if i18n.lang() == "zh-Hant" else "zh"
+
+
+def reply_lang(meta: dict | None, question: str = "") -> str:
+    """问 AI、整理笔记用什么语言回答。提示词里的称呼。
+
+    优先级：读者这句提问的语言 → 论文的译文语言（meta.target / title_zh）→
+    设置里的译文语言 → 界面语言。不传 question 时保持老行为（译文语言 → 界面语言），
+    notehelp 这类没有具体提问的调用点不受影响。
+    """
     meta = meta or {}
+    if question:
+        code = detect_question_lang(question)
+        if code:
+            return prompt_name(_zh_variant(meta) if code == "zh" else code)
     if meta.get("target") in TARGETS:
         return prompt_name(meta["target"])
     if meta.get("title_zh"):  # 1.3 以前译的论文没记语言，都是中文
         return "中文"  # i18n-ok 提示词
+    if question:
+        # 提问看不出语种：没译过的论文按设置里的译文语言兜底，别跟着界面语言跑。
+        from ..app import config
+        target = config.load().get("target")
+        if target in TARGETS:
+            return prompt_name(target)
     from ..app import i18n
     return prompt_name(i18n.lang())

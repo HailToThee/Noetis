@@ -404,6 +404,7 @@ def _marks_summary(ws: Workspace) -> str:
 
 
 def _style_prompt(paper: dict, answer_style: str, custom_prompt: str = "") -> str:
+    """OpenAI system 用的风格段：不接 question，保证同一论文跨轮字节级一致（前缀缓存）。"""
     if custom_prompt:
         return "本次按读者设定的回答要求作答：\n" + custom_prompt + "\n\n"  # i18n-ok
     meta = paper.get("meta") if answer_style == answer_styles.DEFAULT else None
@@ -597,6 +598,8 @@ def prompt(ws: Workspace, messages: list[dict], anchor: str | None, quote: str, 
     extract = _uses_extract(ws, paper)
     pdf_only = extract
     if followup:
+        # 追问保持极简：不塞规则、不加语言提示（首轮系统指令已去掉“用英文回答”的矛盾，
+        # 再叠一句提醒只会多花 token，还破坏“纯追问 = 读者现在问：…”的约定）。
         parts = []
         focus = _turn_context(ws, anchor, quote, refs, page, context)
         if focus:
@@ -664,7 +667,9 @@ def prompt(ws: Workspace, messages: list[dict], anchor: str | None, quote: str, 
     if custom_prompt:
         style = "本次按读者设定的回答要求作答：\n" + custom_prompt + "\n\n"  # i18n-ok
     else:
-        style = answer_styles.builtin_prompt(answer_style, meta if answer_style == answer_styles.DEFAULT else None)
+        # 只传读者这句提问，绝不传 quote/refs：引用的英文原文不参与语言判断。
+        style = answer_styles.builtin_prompt(answer_style, meta if answer_style == answer_styles.DEFAULT else None,
+                                             question=ask)
     if evidence is not None:
         focus = _context(ws, anchor, quote, refs, page, context) if (anchor or refs or quote) else ""
         return "\n\n".join(filter(None, (style, evidence, focus, convo, ask)))

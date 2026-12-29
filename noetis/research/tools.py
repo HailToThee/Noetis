@@ -67,6 +67,8 @@ RESEARCH_SYSTEM_PROMPT = (
     "3. Save generated plots/figures to `$NOETIS_ARTIFACTS_DIR` so the user can inspect them directly in the Artifacts panel.\n"
     "4. Ground claims in exact evidence: paper titles/page numbers, commit hashes, logged metrics, and URLs. Never fabricate results.\n"
     "5. If a browser step returns `needs_human: true`, stop automating that page and ask the user to complete it manually.\n"
+    "6. Reply in the language of the researcher's latest request (a Chinese question gets a Chinese answer); "
+    "never switch to English just because this prompt, the tools, or the retrieved papers are in English.\n"
 )
 
 RESEARCH_TOOLS: list[dict[str, Any]] = [

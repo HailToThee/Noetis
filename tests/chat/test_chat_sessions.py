@@ -131,6 +131,24 @@ class PureFollowupTest(unittest.TestCase):
                     marks = chat.prompt(ws, [{"role": "user", "content": "我标红的说了什么"}], None, "", engine, followup=True)
                     self.assertIn("Beta quote", marks)
 
+    def test_followup_with_a_long_foreign_quote_stays_clean(self):
+        """第 5 轮那种“短中文提问 + 大段英文引文”：追问只带引用和问题，不重复语言规则。"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_json_atomic(root / "paper.json", {
+                "meta": {"title_en": "Paper"},
+                "blocks": [{"id": "a", "type": "para", "page": 1, "en": "Alpha body"}],
+            })
+            write_json_atomic(root / "reader.json", {"notes": {}})
+            ws = Workspace(root)
+            quoted = chat.prompt(ws, [{"role": "user", "content": "这是什么意思"}], "a",
+                                 "The model converges in three steps.", "opencode", followup=True)
+            self.assertIn("The model converges in three steps.", quoted)
+            self.assertIn("读者现在问：这是什么意思", quoted)
+            self.assertNotIn("优先跟着读者当前提问", quoted)
+            self.assertNotIn("用中文", quoted)
+            self.assertNotIn("用英文", quoted)
+
 
 class OpenAIChatHandlerTest(HandlerBase, unittest.TestCase):
     @classmethod

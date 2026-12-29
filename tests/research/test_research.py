@@ -23,6 +23,12 @@ def _init_git_repo(repo: Path) -> None:
 
 
 class ResearchTests(unittest.TestCase):
+    def test_research_system_prompt_keeps_the_researchers_language(self):
+        """中文提问不能因为系统提示词和检索到的论文是英文就被答成英文。"""
+        self.assertIn("Reply in the language of the researcher's latest request",
+                      research_tools.RESEARCH_SYSTEM_PROMPT)
+        self.assertIn("never switch to English", research_tools.RESEARCH_SYSTEM_PROMPT)
+
     def test_git_worktree_experiment_tree_metrics_diff_and_mcp(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

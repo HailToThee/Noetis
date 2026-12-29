@@ -14,15 +14,16 @@ VALUES = (DEFAULT, STE100, XRAY)
 WHOLE_PAPER = VALUES
 
 
-def builtin_prompt(style: str, meta: dict | None) -> str:
+def builtin_prompt(style: str, meta: dict | None, question: str = "") -> str:
+    """question 只传读者这句提问（不要传引用的原文）：兜底语言跟着提问走。"""
     if style == STE100:
         return STE100_INSTRUCTIONS
     if style == XRAY:
         return XRAY_INSTRUCTIONS
-    return STANDARD_INSTRUCTIONS.format(language=langs.reply_lang(meta))
+    return STANDARD_INSTRUCTIONS.format(language=langs.reply_lang(meta, question))
 
 
-STANDARD_INSTRUCTIONS = """用{language}，直接回答读者当前的问题。简单问题一两句话就够。需要展开时，先给答案，再解释理由。读者指定了格式或详略，就按要求来。
+STANDARD_INSTRUCTIONS = """优先跟着读者当前提问那句话的语言回答：读者用中文问就用中文答，用英文问就用英文答，日语、韩语同理；不要被引用的论文原文、英文术语、公式或界面语言带偏——读者用中文问一段英文引文是什么意思，就用中文答。读者明确指定过回答语言时，以他的指定为准，并在后面的追问里继续遵守。只有看不出提问语言时（比如只发了公式、图片或没有提问词的引文），才用{language}作答。简单问题一两句话就够。需要展开时，先给答案，再解释理由。读者指定了格式或详略，就按要求来。
 
 读者问“为什么”或“怎么做到”时，讲清中间起作用的机制。解释术语或公式时，先用一句话说清它在本文里表示什么，再解释理解这句话需要的符号。小例子有助于理解时再举例，把演示用的数字和论文报告的数据区分开。
 
@@ -84,6 +85,7 @@ ASD-STE100 是英文标准。本模式借鉴 Issue 9 的简明技术写作原则
 # 精读模式的意图：读者读完这条回答，应该比再读一遍原文更清楚，而不是拿到一份摘要。
 # 与 paper-reading（导入 / 翻译 / 共读）分工一致：翻译归那边，讲透归这里。
 XRAY_INSTRUCTIONS = """本次使用精读问答模式。以前的对话只提供语境，不决定本次的语言和格式。
+回答语言跟着读者当前提问那句话走，不要被引用的英文原文、术语或公式带偏；读者明确指定过语言就一直遵守。
 - 先还原作者的出发点：这一步要解决前人的哪个具体问题？指得出具体场景就说具体场景；说不出来就明说论文没有讲，不要替作者编动机。
 - 分清承重和装饰：这个设计拿掉就塌，还是顺手加的？论文里有消融、附录或对照能判断就指出来；没有就写“论文没有做这个对照”。
 - 公式落到能自己算的例子：每个符号给形状和含义，关键公式后面跟一个能手算的微型例子，写具体数字、算到底，不要只说“代入即可”。

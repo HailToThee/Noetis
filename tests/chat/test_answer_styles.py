@@ -47,7 +47,9 @@ class AnswerStyleTest(unittest.TestCase):
             with self.subTest(engine=engine):
                 normal = chat.prompt(self.ws, messages, "b", "引用", engine)
                 ste = chat.prompt(self.ws, messages, "b", "引用", engine, answer_style="ste100")
-                self.assertIn("用中文，直接", normal)
+                self.assertIn("优先跟着读者当前提问那句话的语言", normal)
+                self.assertIn("才用中文作答", normal)
+                self.assertNotIn("用中文，直接回答读者当前的问题", normal)
                 self.assertNotIn("本次使用 ASD-STE100", normal)
                 self.assertIn("当前已导入的正文", normal)
                 self.assertIn("A final limitation.", normal)
@@ -59,6 +61,36 @@ class AnswerStyleTest(unittest.TestCase):
                 self.assertIn("每句表达一个主要意思", ste)
                 self.assertIn("不要把英文的词数限制机械地套到中文", ste)
                 self.assertIn("不要声称", ste)
+
+    def test_untranslated_paper_follows_the_question_language_not_the_ui(self):
+        """复现回归：界面 EN、论文没译过、中文提问 + 大段英文引文，不能被“用英文（English）”带偏。"""
+        write_json_atomic(self.ws.paper_path, {"meta": {"title_en": "RUABench"}, "blocks": []})
+        quote = ("The model converges in three steps after a short warm-up. Each step keeps the "
+                 "previous accumulator and only refreshes the read vector. ")
+        with patch("noetis.app.i18n.lang", lambda: "en"), \
+                patch("noetis.app.config.load", return_value={"target": "zh"}):
+            chinese = chat.prompt(self.ws, [{"role": "user", "content": "这是什么意思"}], None, quote, "openai")
+            english = chat.prompt(self.ws, [{"role": "user", "content": "What does this paragraph argue?"}],
+                                  None, quote, "openai")
+        self.assertNotIn("用英文（English）", chinese)
+        self.assertIn("优先跟着读者当前提问那句话的语言", chinese)
+        self.assertIn("读者用中文问就用中文答", chinese)
+        self.assertIn("才用中文作答", chinese)
+        self.assertIn(quote, chinese)  # 引用的英文原文照旧附上，只是不参与语言判断
+        self.assertIn("英文（English）", english)
+        self.assertIn("才用英文（English）作答", english)
+
+    def test_openai_system_prefix_stays_byte_identical_across_question_languages(self):
+        """OpenAI 跨轮前缀缓存：system 不能带当前轮问出来的语言，必须逐字节一致。"""
+        first = chat.openai_messages(self.ws, [{"role": "user", "content": "这是什么意思"}], None, "", "openai")
+        second = chat.openai_messages(self.ws, [{"role": "user", "content": "What does this paragraph argue?"}],
+                                     None, "", "openai")
+        self.assertEqual(first[0]["content"], second[0]["content"])
+        self.assertIn("优先跟着读者当前提问那句话的语言", first[0]["content"])
+        self.assertNotIn("这是什么意思", first[0]["content"])
+        self.assertNotIn("What does this paragraph argue?", second[0]["content"])
+        self.assertIn("这是什么意思", first[-1]["content"])
+        self.assertIn("What does this paragraph argue?", second[-1]["content"])
 
     def test_standard_question_keeps_later_sections_with_or_without_selection(self):
         for engine in ("openai", "claude", "codex", "opencode", "zcode"):
@@ -91,6 +123,8 @@ class AnswerStyleTest(unittest.TestCase):
                 # 对照条件、测试集选型、泄漏都要查
                 for check in ("基线的对照条件是否对齐", "只在测试集上挑的", "预处理有没有看过测试集"):
                     self.assertIn(check, xr)
+                # 精读模式也要说明回答语言跟着提问走，别被英文引文带偏
+                self.assertIn("回答语言跟着读者当前提问那句话走", xr)
                 # 没报告的就说没报告，不许补一个像样的数字
                 self.assertIn("论文没有报告", xr)
                 self.assertIn("不要用常识补一个看着合理的数字", xr)
