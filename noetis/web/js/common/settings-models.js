@@ -34,12 +34,13 @@
   };
 
   PR.cliModelOptions = function (s, engine, value) {
-    const L = lists(s)[engine] || FALLBACK[engine];
+    const L = lists(s)[engine] || FALLBACK[engine] || { models: [] };
+    const items = Array.isArray(L.models) ? L.models : [];
     let opts;
     if (engine === "claude") {
-      opts = L.models.map((m) => [m.id, m.actual || PR.t("{name}（版本未确认）", {name: "Claude " + m.name})]);
+      opts = items.map((m) => [m.id, m.actual || PR.t("{name}（版本未确认）", {name: "Claude " + m.name})]);
     } else {
-      opts = L.models.map((m) => [m.id, m.name]);
+      opts = items.map((m) => [m.id, m.name || m.id]);
     }
     opts.unshift(["", PR.modelDefaultLabelText(s, engine)]);
     if (value && !opts.some(([v]) => v === value)) opts.push([value, value]);

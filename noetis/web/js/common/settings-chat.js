@@ -105,7 +105,9 @@
     let modelField = "";
     if (PR.isAgentCli(f.kind)) {
       const provider = PR.agentClis[f.kind];
+      const hasCatalog = !!(s.models && s.models[f.kind] && Array.isArray(s.models[f.kind].models) && s.models[f.kind].models.length);
       modelField = provider.defaultOnly ? '<div class="field"><span>' + PR.t("模型") + '</span>' + PR.modelDefaultLabelText(s, f.kind) + '</div>' :
+        hasCatalog ? '<label class="field"><span>' + PR.t("模型") + '</span>' + PR.cliModelSelect(s, f.kind, f.model, 'id="cmModel"') + '</label>' :
         '<label class="field"><span>' + PR.t("模型 ID") + '</span><input class="input" id="cmModel" value="' + PR.esc(f.model || "") +
         '" placeholder="' + (f.kind === "opencode" ? "provider/model" : PR.esc(PR.modelDefaultLabelText(s, f.kind))) + '"></label>';
     } else if (!isApi(f.kind)) {
@@ -118,7 +120,11 @@
       (status ? '<p class="hint" role="status">' + status + '</p>' : "") + fields + guides + '</section>';
   }
   function autoName(s, f) {
-    if (PR.isAgentCli(f.kind)) return f.model || PR.agentClis[f.kind].name;
+    if (PR.isAgentCli(f.kind)) {
+      const items = s.models && s.models[f.kind] && Array.isArray(s.models[f.kind].models) ? s.models[f.kind].models : [];
+      const hit = f.model && items.find((m) => m.id === f.model);
+      return hit ? (hit.name || hit.id) : (f.model || PR.agentClis[f.kind].name);
+    }
     if (f.kind === "claude" || f.kind === "codex") {  // 卡片名就是模型名
       const o = PR.cliModelOptions(s, f.kind, f.model).find(([v]) => v === (f.model || ""));
       return o ? o[1] : f.model || (f.kind === "claude" ? "Claude" : "GPT");
