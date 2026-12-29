@@ -87,7 +87,9 @@
   }
   const reloadSettings = () => { if (st.loaded) load(true, true).then(render); };
   PR.on("settings-saved", reloadSettings);
-  window.addEventListener("storage", e => { if (e.key === "noetis-answer-prompts-changed") reloadSettings(); });
+  window.addEventListener("storage", e => {
+    if (e.key === "noetis-answer-prompts-changed" || e.key === "noetis-chat-models-changed") reloadSettings();
+  });
 
   function lastScope(t) {
     const messages = t?.messages || [];

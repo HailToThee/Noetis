@@ -98,6 +98,7 @@
     document.title = tab.button.textContent + " · Noetis";
     tab.node.scrollIntoView({ block: "nearest", inline: "nearest" });
     tab.frame.contentWindow.focus();
+    try { tab.frame.contentWindow.PR?.refreshModels?.(); } catch (_) {}
     rememberTabs();
   }
   async function save(tab) {

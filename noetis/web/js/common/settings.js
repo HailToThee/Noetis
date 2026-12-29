@@ -82,6 +82,9 @@
   }
 
   let modelSaveQueue = Promise.resolve();
+  function notifyModelsChanged() {
+    try { localStorage.setItem("noetis-chat-models-changed", String(Date.now())); } catch (_) {}
+  }
   PR.saveModelSettings = function () {
     const config = JSON.parse(JSON.stringify(PR.settingsTabs.engine.collect(st)));
     const chat = JSON.parse(JSON.stringify({ models: st.chat.models, default: st.chat.default, keys: st.chatKeys || {} }));
@@ -90,6 +93,7 @@
     modelSaveQueue = modelSaveQueue.then(async () => {
       await PR.api("/api/chat/models", { method: "POST", body: chat });
       await PR.api("/api/config", { method: "POST", body: config });
+      notifyModelsChanged();
       if (revision === saveRevision) setSaveStatus("saved", PR.t("已保存"));
       PR.onSettingsSaved && PR.onSettingsSaved();
       PR.emit("settings-saved", st);
@@ -105,7 +109,10 @@
     sync();
     const r = await PR.api("/api/config", { method: "POST", body: PR.settingsTabs.engine.collect(st) });
     st.cfg = r.config;
-    if (st.chat) st.chat = await PR.api("/api/chat/models", { method: "POST", body: { models: st.chat.models, default: st.chat.default, keys: st.chatKeys || {} } });
+    if (st.chat) {
+      st.chat = await PR.api("/api/chat/models", { method: "POST", body: { models: st.chat.models, default: st.chat.default, keys: st.chatKeys || {} } });
+      notifyModelsChanged();
+    }
     PR.applyUi(st.ui, true);
     PR.ls.set("noetis-auto-translate", !!st.cfg.auto_translate);
     const prefs = PR.ls.get("noetis-prefs", {});

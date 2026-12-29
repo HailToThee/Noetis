@@ -310,19 +310,53 @@
     await loadRunDetail(st.selectedRunId);
   }
 
+  let userPickedModel = false;
+  let modelsRefreshPromise = null;
+  let lastModelsSig = "";
+
+  function renderModels(models, defaultId) {
+    st.models = Array.isArray(models) ? models : [];
+    st.defaultModel = defaultId || st.models[0]?.id || "";
+    const sel = $("#arModel");
+    if (!sel) return;
+    const prev = sel.value || "";
+    const hasPrev = prev && st.models.some(m => m.id === prev);
+    const hasDef = st.defaultModel && st.models.some(m => m.id === st.defaultModel);
+    const nextVal = (userPickedModel && hasPrev)
+      ? prev
+      : (hasDef ? st.defaultModel : (hasPrev ? prev : (st.models[0]?.id || "")));
+    const sig = st.models.map(m => `${m.id}\0${m.label || m.name || m.model || m.id}`).join("\n") + "\n=" + nextVal;
+    if (sig === lastModelsSig && sel.value === nextVal) return;
+    lastModelsSig = sig;
+    sel.innerHTML = st.models.map(m => {
+      const label = m.label || m.name || m.model || m.id;
+      return `<option value="${esc(m.id)}"${m.id === nextVal ? " selected" : ""}>${esc(label)}</option>`;
+    }).join("");
+    if (nextVal) sel.value = nextVal;
+  }
+
+  function refreshModels() {
+    if (modelsRefreshPromise) return modelsRefreshPromise;
+    modelsRefreshPromise = api("/api/chat/models")
+      .then((listing) => {
+        if (listing && Array.isArray(listing.models)) {
+          renderModels(listing.models, listing.default || "");
+        }
+      })
+      .catch(() => {})
+      .finally(() => { modelsRefreshPromise = null; });
+    return modelsRefreshPromise;
+  }
+  PR.refreshModels = refreshModels;
+
   async function bootstrap() {
     const data = await api("/api/research/projects");
     st.token = data.token || "";
     st.projects = data.projects || [];
-    st.models = data.models || [];
-    st.defaultModel = data.default_model || "";
     st.playbooks = data.playbooks || [];
     st.browserAvailable = !!data.browser_available;
 
-    const sel = $("#arModel");
-    sel.innerHTML = st.models.map(m =>
-      `<option value="${esc(m.id)}"${m.id === st.defaultModel ? " selected" : ""}>${esc(m.label)}</option>`
-    ).join("");
+    renderModels(data.models || [], data.default_model || "");
     $("#arBrowserPill").textContent = st.browserAvailable ? PR.t("内置浏览器已连接") : "";
     renderPlaybooks();
 
@@ -486,6 +520,25 @@
     if (closeBtn) {
       closeBtn.closest("dialog")?.close();
     }
+  });
+
+  $("#arModel")?.addEventListener("change", () => {
+    userPickedModel = true;
+  });
+  $("#arModel")?.addEventListener("mousedown", () => {
+    void refreshModels();
+  });
+  window.addEventListener("storage", (e) => {
+    if (e.key === "noetis-chat-models-changed") void refreshModels();
+  });
+  window.addEventListener("focus", () => {
+    void refreshModels();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) void refreshModels();
+  });
+  PR.on?.("settings-saved", () => {
+    void refreshModels();
   });
 
   $("#arPlaybook")?.addEventListener("change", (e) => {
